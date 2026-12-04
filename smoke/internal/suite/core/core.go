@@ -333,8 +333,14 @@ func (r *run) balances(ws, cash, card string) {
 	if len(t.Totals.ByCurrency) == 1 {
 		r.check("EUR = cash + card", t.Totals.ByCurrency[0].Total, 87.5)
 	}
-	// Present and null until conversion lands (§11.4), not left out.
-	r.check("converted is null", string(t.Totals.Converted), "null")
+	// An EUR-only workspace converts into its own EUR, needing no rate; S's currencies are the BFF suite's.
+	var converted struct {
+		Currency string  `json:"currency"`
+		Total    float64 `json:"total"`
+	}
+	r.check("converted is readable", json.Unmarshal(t.Totals.Converted, &converted), nil)
+	r.check("converted into the workspace's EUR", converted.Currency, "EUR")
+	r.check("converted EUR = cash + card", converted.Total, 87.5)
 
 	// Before the workspace existed: the date is echoed, and EUR is listed at zero rather than dropped.
 	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/currencies?asOf=2000-01-01", nil), 200,

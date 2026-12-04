@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -244,14 +245,8 @@ func (r *run) balances(ws string, want dump.Expected) []account {
 	// Each currency's total is the sum of its accounts' balances just read, both through the edge.
 	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/currencies?includeArchived=true", nil), 200,
 		"currency totals read")
-	totals := decode[struct {
-		Totals struct {
-			ByCurrency []struct {
-				Currency string  `json:"currency"`
-				Total    float64 `json:"total"`
-			} `json:"byCurrency"`
-		} `json:"totals"`
-	}](r).Totals.ByCurrency
+	read := decode[currencyTotals](r)
+	totals := read.Totals.ByCurrency
 	sums := map[string]float64{}
 	for _, b := range balances {
 		sums[b.Currency] += b.Balance
@@ -260,6 +255,11 @@ func (r *run) balances(ws string, want dump.Expected) []account {
 	for _, t := range totals {
 		r.check(t.Currency+": the sum of its accounts", cents(t.Total), cents(sums[t.Currency]))
 	}
+	r.converted("into the workspace's EUR", read, "EUR")
+	r.code(r.call(http.MethodGet,
+		"/workspaces/"+ws+"/statistics/balances/currencies?includeArchived=true&targetCurrency=USD", nil), 200,
+		"currency totals read in USD")
+	r.converted("into USD", decode[currencyTotals](r), "USD")
 
 	// The cashflow through the edge too: S's whole history by month, a count per currency the accounts hold
 	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/cashflow?granularity=MONTH&includeArchived=true", nil),
@@ -316,6 +316,60 @@ func (r *run) balances(ws string, want dump.Expected) []account {
 		r.check(c+": rows and other add up to the total", cents(sum), cents(figureOf(top.Total, c)))
 	}
 	return accounts
+}
+
+// converted checks the totals' conversion into target against their own figures: every held currency covered,
+// each row its original at its rate, and the rows adding up to the total. Locally the rates come from the public
+// API, on the NAS from the stack's Frankfurter, so a provider down or a currency missing from it fails here.
+func (r *run) converted(label string, read currencyTotals, target string) {
+	c := read.Totals.Converted
+	if c == nil {
+		r.check(label+": converted", "null", "present")
+		return
+	}
+	held := make([]string, 0, len(read.Totals.ByCurrency))
+	originals := map[string]float64{}
+	for _, t := range read.Totals.ByCurrency {
+		held = append(held, t.Currency)
+		originals[t.Currency] = t.Total
+	}
+	slices.Sort(held)
+	r.check(label+": in "+target, c.Currency, target)
+	r.check(label+": every held currency covered", strings.Join(c.CoveredCurrencies, ","), strings.Join(held, ","))
+	r.check(label+": a row per covered currency", len(c.ByCurrency), len(c.CoveredCurrencies))
+
+	var sum, shares float64
+	for _, row := range c.ByCurrency {
+		original := originals[row.Currency]
+		sum += row.Total
+		if row.Share != nil {
+			shares += *row.Share
+		}
+		if row.Currency == target {
+			r.check(label+": "+target+" at rate 1", row.Rate != nil && *row.Rate == 1, true)
+			r.check(label+": "+target+" keeps its own total", cents(row.Total), cents(original))
+			continue
+		}
+		if original == 0 {
+			r.check(label+": "+row.Currency+" is zero, with no rate", row.Rate == nil, true)
+			continue
+		}
+		// The rate is the unrounded figure's, to ten digits, and the total rounded once to cents.
+		ok := row.Rate != nil && *row.Rate > 0 && math.Abs(original**row.Rate-row.Total) <= 0.01
+		r.check(label+": "+row.Currency+" is its total at its rate", ok, true)
+	}
+	r.check(label+": the total is its rows' sum", cents(c.Total), cents(sum))
+	if c.Total != 0 {
+		r.check(label+": the shares sum to one", math.Round(shares*10000)/10000, 1.0)
+	}
+
+	asOf, errAsOf := time.Parse(time.DateOnly, read.AsOf)
+	ratesAsOf, errRates := time.Parse(time.DateOnly, c.RatesAsOf)
+	r.check(label+": dates readable", errors.Join(errAsOf, errRates), nil)
+	// Core refuses a rate older than its 14-day lookup interval, so an older one means the cap is gone.
+	r.check(label+": rates within 14 days of "+read.AsOf,
+		!ratesAsOf.After(asOf) && !ratesAsOf.Before(asOf.AddDate(0, 0, -14)), true)
+	r.Report.Info("%s: %.2f %s, rates as of %s", label, c.Total, c.Currency, c.RatesAsOf)
 }
 
 // The user's first entry after the import: an expense moves its account's balance by exactly its
@@ -513,6 +567,28 @@ type amounts struct {
 		Currency string  `json:"currency"`
 		Total    float64 `json:"total"`
 	} `json:"byCurrency"`
+}
+
+type currencyTotals struct {
+	AsOf   string `json:"asOf"`
+	Totals struct {
+		ByCurrency []struct {
+			Currency string  `json:"currency"`
+			Total    float64 `json:"total"`
+		} `json:"byCurrency"`
+		Converted *struct {
+			Currency          string   `json:"currency"`
+			Total             float64  `json:"total"`
+			CoveredCurrencies []string `json:"coveredCurrencies"`
+			RatesAsOf         string   `json:"ratesAsOf"`
+			ByCurrency        []struct {
+				Currency string   `json:"currency"`
+				Rate     *float64 `json:"rate"`
+				Total    float64  `json:"total"`
+				Share    *float64 `json:"share"`
+			} `json:"byCurrency"`
+		} `json:"converted"`
+	} `json:"totals"`
 }
 
 type topCategories struct {
