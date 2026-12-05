@@ -1,5 +1,13 @@
-import type { Page } from '@playwright/test'
-import { expect, localDaysAgo, test, type Category } from './fixtures.ts'
+import type { Locator, Page } from '@playwright/test'
+import {
+  expect,
+  localDaysAgo,
+  test,
+  type Account,
+  type Category,
+  type Core,
+  type Ledger,
+} from './fixtures.ts'
 
 test('the overview totals the balances per currency, and an expense moves its currency only', async ({
   page,
@@ -134,7 +142,10 @@ test('with a zero total the rows show no share', async ({ page, ledger }) => {
 })
 
 // The share is drawn as the row's bar; its figure is there for a screen reader, never shown
-test('each row announces its share of the converted total, a negative one signed', async ({ page, ledger }) => {
+test('each row announces its share of the converted total, a negative one signed', async ({
+  page,
+  ledger,
+}) => {
   await fixTotals(page, {
     byCurrency: [
       { currency: 'EUR', total: 100 },
@@ -237,14 +248,18 @@ test("this month's card and the expenses panel show the month, in the display cu
   const card = page.getByRole('region', { name: 'This month' })
   await expect(card).toContainText('+€100.00')
   await expect(card).toContainText('−€12.50')
+  // The dollars spent nothing this month, so nothing was converted
+  await expect(card).not.toContainText('Converted to')
 
   const panel = page.locator('section', { has: page.getByRole('heading', { name: 'Expenses by month' }) })
   await expect(panel.locator('canvas')).toHaveCount(1)
 
-  // The card follows the currency the balance widget picks; the dollars had no cashflow this month
+  // The card follows the currency the balance widget picks, the euros converted into it at today's rates
   await page.getByRole('region', { name: 'Total balance' }).getByRole('button').nth(1).click()
-  await expect(card).toContainText('+US$0.00')
-  await expect(card).toContainText('−US$0.00')
+  await expect(card.getByRole('button', { name: 'Converted to USD' })).toBeVisible()
+  await expect(card).toContainText(/\+US\$[\d,]+\.\d\d/)
+  await expect(card).not.toContainText('+US$0.00')
+  await expect(card).not.toContainText('not included')
   await expect(panel).toContainText('No expenses over the past year.')
 })
 
@@ -298,4 +313,214 @@ test("this month's card ranks its top four categories, the rest as Other, and a 
   await page.getByRole('link', { name: 'Overview' }).first().click()
   await expect(rows.nth(0)).toHaveText(/Books.*€55\.00/)
   await expect(rows.nth(4)).toHaveText(/Other.*€20\.00/)
+})
+
+// A euro expense on Groceries and a dollar one on Diner this month, so the month holds two currencies
+async function seedTwoCurrencies(page: Page, core: Core, ledger: Ledger) {
+  const { workspace, account, expenseRoot } = ledger
+  const dollars = await core.post<Account>(`/workspaces/${workspace.id}/accounts`, {
+    name: 'Dollars',
+    currency: 'USD',
+  })
+  const now = await localDaysAgo(page, 0)
+  const categories = `/workspaces/${workspace.id}/categories`
+  const groceries = await core.post<Category>(categories, { name: 'Groceries', parentId: expenseRoot.id })
+  const diner = await core.post<Category>(categories, { name: 'Diner', parentId: expenseRoot.id })
+  const operations = `/workspaces/${workspace.id}/operations`
+  await core.post(operations, { amount: 100, kind: 'INCOME', accountId: account.id, occurredAt: now })
+  await core.post(operations, {
+    amount: 12.5,
+    kind: 'EXPENSE',
+    accountId: account.id,
+    categoryId: groceries.id,
+    occurredAt: now,
+  })
+  await core.post(operations, {
+    amount: 5,
+    kind: 'EXPENSE',
+    accountId: dollars.id,
+    categoryId: diner.id,
+    occurredAt: now,
+  })
+  return { diner }
+}
+
+// Core's answer for the overview's year of months, its last bucket — this month — rewritten
+type Figure = {
+  byCurrency: { currency: string; total: number }[]
+  converted: { coveredCurrencies: string[] } | null
+}
+
+async function rewriteMonth(page: Page, rewrite: (month: { income: Figure; expense: Figure }) => void) {
+  await page.route('**/statistics/cashflow*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    if (new URL(route.request().url()).searchParams.get('granularity') === 'MONTH')
+      rewrite(body.buckets.at(-1))
+    await route.fulfill({ response, json: body })
+  })
+}
+
+const expenseRows = (card: Locator) =>
+  card.getByRole('list', { name: 'Expenses by category' }).getByRole('listitem')
+
+test("this month's card and the expense breakdown convert every currency into the display one", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  // Today's balances give the dollars no rate: the popup must read the card's own figures, not them
+  await page.route('**/statistics/balances/currencies*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    for (const row of body.totals.converted?.byCurrency ?? []) if (row.currency === 'USD') row.rate = null
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  // The dollars' five converted at today's rate, so only their shape is fixed
+  const card = page.getByRole('region', { name: 'This month' })
+  await expect(card).toContainText('+€100.00')
+  await expect(card).toContainText(/−€[\d,]+\.\d\d/)
+  await expect(card).not.toContainText('−€12.50')
+  await expect(expenseRows(card)).toHaveCount(2)
+  await expect(expenseRows(card).filter({ hasText: 'Diner' })).toHaveText(/€[\d,]+\.\d\d/)
+
+  const breakdown = page.locator('section', { has: page.getByRole('heading', { name: 'Expense breakdown' }) })
+  await expect(expenseRows(breakdown)).toHaveCount(2)
+  await expect(breakdown.getByRole('button', { name: 'Converted to EUR' })).toBeVisible()
+  await expect(page.getByText(/not included|Conversion unavailable/)).toHaveCount(0)
+
+  // The line opens on what was converted: the dollars, at the rate the month's figures used, and its date
+  await card.getByRole('button', { name: 'Converted to EUR' }).click()
+  const rates = page.getByRole('dialog')
+  await expect(rates).toContainText('Each day converts at its own rate')
+  await expect(rates.getByRole('term')).toHaveText(['USD'])
+  await expect(rates.getByRole('definition')).toHaveText([/^1 € = [\d.,]+$/])
+  await expect(rates).toContainText(/Rates as of \D*\d/)
+})
+
+test("this month's card names a currency its figures leave out, and drops a row with nothing converted", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  const { diner } = await seedTwoCurrencies(page, core, ledger)
+  await rewriteMonth(page, (month) => {
+    month.expense.converted!.coveredCurrencies = ['EUR']
+  })
+  await page.route('**/statistics/categories/top*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    if (body.kind === 'EXPENSE') {
+      body.total.converted.coveredCurrencies = ['EUR']
+      for (const row of body.rows) if (row.categoryId === diner.id) row.total.converted = null
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  const card = page.getByRole('region', { name: 'This month' })
+  await expect(card).toContainText('USD not included: no rate')
+  await expect(expenseRows(card)).toHaveCount(1)
+  await expect(expenseRows(card)).toHaveText(/Groceries.*€12\.50/)
+
+  const breakdown = page.locator('section', { has: page.getByRole('heading', { name: 'Expense breakdown' }) })
+  await expect(breakdown).toContainText('USD not included: no rate')
+  await expect(expenseRows(breakdown)).toHaveCount(1)
+})
+
+test("with nothing converted this month's card shows the display currency's own accounts", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  await rewriteMonth(page, (month) => {
+    month.income.converted = null
+    month.expense.converted = null
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  const card = page.getByRole('region', { name: 'This month' })
+  await expect(card).toContainText('+€100.00')
+  await expect(card).toContainText('−€12.50')
+  await expect(card).toContainText('Conversion unavailable · EUR accounts only')
+  await expect(card).not.toContainText('Converted to')
+})
+
+test("picking another currency never shows the last one's figures under its symbol", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  // The dollars' answers held back until released, so what shows while they load can be seen
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  await page.route('**/statistics/cashflow*', async (route) => {
+    if (new URL(route.request().url()).searchParams.get('targetCurrency') === 'USD') await held
+    await route.continue()
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+  const card = page.getByRole('region', { name: 'This month' })
+  await expect(card).toContainText('+€100.00')
+
+  await page.getByRole('region', { name: 'Total balance' }).getByRole('button').nth(1).click()
+  await expect(card.getByText('—', { exact: true })).toHaveCount(2)
+  await expect(card).not.toContainText('US$100.00')
+
+  release()
+  await expect(card).toContainText(/\+US\$[\d,]+\.\d\d/)
+})
+
+test('a quiet currency without a rate is not named as left out', async ({ page, core, ledger }) => {
+  await seedTwoCurrencies(page, core, ledger)
+  // A third currency held with nothing this month, which Core could not convert even at zero
+  await rewriteMonth(page, (month) => {
+    for (const figure of [month.income, month.expense]) figure.byCurrency.push({ currency: 'XAF', total: 0 })
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  const card = page.getByRole('region', { name: 'This month' })
+  await expect(card).toContainText('+€100.00')
+  await expect(card).not.toContainText('not included')
+})
+
+test('with nothing converted the top categories are ranked in the display currency alone', async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  await page.route('**/statistics/categories/top*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    for (const figure of [body.total, body.other, ...body.rows.map((row: { total: object }) => row.total)])
+      figure.converted = null
+    await route.fulfill({ response, json: body })
+  })
+  // Core ranks unconverted rows across currencies, so the list asks for the euros' own ranking
+  const own = page.waitForRequest(
+    (request) =>
+      request.url().includes('/statistics/categories/top') &&
+      new URL(request.url()).searchParams.get('currency') === 'EUR',
+  )
+  await page.goto(`/w/${ledger.workspace.id}`)
+  await own
+
+  const card = page.getByRole('region', { name: 'This month' })
+  await expect(expenseRows(card)).toHaveCount(1)
+  await expect(expenseRows(card)).toHaveText(/Groceries.*€12\.50/)
+  const breakdown = page.locator('section', { has: page.getByRole('heading', { name: 'Expense breakdown' }) })
+  await expect(breakdown).toContainText('Conversion unavailable · EUR accounts only')
+})
+
+test('a month with nothing in it says nothing about conversion', async ({ page, ledger }) => {
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  // Core answers an empty figure with nothing converted, which is not conversion failing
+  await expect(page.getByRole('region', { name: 'This month' })).toContainText('No expenses this month')
+  await expect(page.getByText(/Conversion unavailable|not included/)).toHaveCount(0)
 })
