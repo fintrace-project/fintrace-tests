@@ -2,7 +2,10 @@ import { expect, test, type Workspace } from './fixtures.ts'
 
 // Entry is the app's own address, where sign-in returns: on a phone it opens the Operations page of the
 // workspace last opened, its form ready
-test('entry on a phone lands on the Operations page of the workspace last opened', async ({ page, ledger }) => {
+test('entry on a phone lands on the Operations page of the workspace last opened', async ({
+  page,
+  ledger,
+}) => {
   await page.goto(`/w/${ledger.workspace.id}`)
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
 
