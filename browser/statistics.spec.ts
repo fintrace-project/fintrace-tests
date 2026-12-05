@@ -124,3 +124,94 @@ test("the overview's panel shows the five largest, the rest as Other, over the s
   await expect(rows.nth(0)).toHaveText(/Holiday.*€500\.00/)
   await expect(rows.nth(5)).toHaveText(/Other.*€30\.00/)
 })
+
+// A euro expense on Groceries and a dollar one on Diner today, so the breakdown holds two currencies
+async function seedTwoCurrencies(page: Page, core: Core, ledger: Ledger) {
+  const groceries = await category(core, ledger, 'Groceries', ledger.expenseRoot.id)
+  const diner = await category(core, ledger, 'Diner', ledger.expenseRoot.id)
+  await expense(page, core, ledger, 12.5, groceries.id)
+  const dollars = await core.post<{ id: string }>(`/workspaces/${ledger.workspace.id}/accounts`, {
+    name: 'Dollars',
+    currency: 'USD',
+  })
+  await core.post(`/workspaces/${ledger.workspace.id}/operations`, {
+    amount: 5,
+    kind: 'EXPENSE',
+    accountId: dollars.id,
+    categoryId: diner.id,
+    occurredAt: await localDaysAgo(page, 0),
+  })
+  return { diner }
+}
+
+type Total = { categoryId: string; total: { converted: { coveredCurrencies: string[] } | null } }
+
+// Core's expense totals, every row rewritten
+async function rewriteExpenseTotals(page: Page, rewrite: (row: Total) => void) {
+  await page.route('**/statistics/categories/totals*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    if (body.kind === 'EXPENSE') body.rows.forEach(rewrite)
+    await route.fulfill({ response, json: body })
+  })
+}
+
+const expenseRows = (page: Page) =>
+  branch(page, 'Expenses').getByRole('list', { name: 'Expenses by category' }).getByRole('listitem')
+
+test('the breakdown converts every currency into the one picked, and says so', async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  await page.goto(`/w/${ledger.workspace.id}/statistics`)
+  const expenses = branch(page, 'Expenses')
+
+  // The dollars' five converted at today's rate, so only the shape is fixed
+  await expect(expenseRows(page)).toHaveCount(2)
+  await expect(expenseRows(page).filter({ hasText: 'Groceries' })).toHaveText(/€12\.50/)
+  await expect(expenseRows(page).filter({ hasText: 'Diner' })).toHaveText(/€[\d,]+\.\d\d/)
+  await expect(expenses.getByRole('button', { name: 'Converted to EUR' })).toBeVisible()
+  await expect(page.getByText('accounts only')).toHaveCount(0)
+
+  await page.getByRole('group', { name: 'Shown in' }).getByRole('button', { name: 'USD' }).click()
+  await expect(expenseRows(page).filter({ hasText: 'Diner' })).toHaveText(/US\$5\.00/)
+  await expect(expenseRows(page).filter({ hasText: 'Groceries' })).toHaveText(/US\$[\d,]+\.\d\d/)
+  await expect(expenses.getByRole('button', { name: 'Converted to USD' })).toBeVisible()
+})
+
+test('a category with nothing converted is left out, and the panel names its currency', async ({
+  page,
+  core,
+  ledger,
+}) => {
+  const { diner } = await seedTwoCurrencies(page, core, ledger)
+  await rewriteExpenseTotals(page, (row) => {
+    if (row.categoryId === diner.id) row.total.converted = null
+    else if (row.total.converted) row.total.converted.coveredCurrencies = ['EUR']
+  })
+  await page.goto(`/w/${ledger.workspace.id}/statistics`)
+
+  await expect(expenseRows(page)).toHaveCount(1)
+  await expect(expenseRows(page)).toHaveText(/Groceries.*€12\.50/)
+  await expect(branch(page, 'Expenses')).toContainText('USD not included: no rate')
+})
+
+test("with nothing converted the breakdown shows the picked currency's own accounts", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  await rewriteExpenseTotals(page, (row) => {
+    row.total.converted = null
+  })
+  await page.goto(`/w/${ledger.workspace.id}/statistics`)
+  const expenses = branch(page, 'Expenses')
+
+  await expect(expenses).toContainText('Conversion unavailable · EUR accounts only')
+  await expect(expenseRows(page)).toHaveCount(1)
+  await expect(expenseRows(page)).toHaveText(/Groceries.*€12\.50/)
+  await expect(expenses).not.toContainText('Converted to')
+})
