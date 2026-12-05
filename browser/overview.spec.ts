@@ -168,6 +168,9 @@ test('each row announces its share of the converted total, a negative one signed
 
   await expect(rows.nth(0)).toContainText('130% of the total')
   await expect(rows.nth(1)).toContainText('−30% of the total')
+  // The share is on every row in sight too, not only the bar's length, with nothing to hover
+  await expect(rows.nth(0).getByText('130%', { exact: true })).toBeVisible()
+  await expect(rows.nth(1).getByText('−30%', { exact: true })).toBeVisible()
   await expect(rows.nth(1)).toContainText('≈ −€23.07')
   await expect(rows.nth(1)).toContainText('1 € = 1.08')
 })
