@@ -45,13 +45,14 @@ test('the overview totals the balances per currency, and an expense moves its cu
   await expect(rows.nth(1)).toContainText('≈ €')
   await expect(rows.nth(0)).not.toContainText('≈')
   await expect(rows.nth(0)).not.toContainText('display currency')
-  await expect(panelFigure).toHaveText('€40.00')
+  // The balance panel's figure is the widget's own converted total
+  await expect(panelFigure).toHaveText((await headline.textContent())!)
   await rows.nth(1).click()
   await expect(rows.nth(1)).toHaveAttribute('aria-pressed', 'true')
   await expect(headline).toHaveText(/^US\$[\d,]+\.\d\d$/)
   await expect(rows.nth(0)).toContainText('≈ US$')
   await expect(rows.nth(1)).not.toContainText('≈')
-  await expect(panelFigure).toHaveText('US$25.00')
+  await expect(panelFigure).toHaveText((await headline.textContent())!)
   await expect(rows.nth(0)).toHaveAttribute('aria-pressed', 'false')
 
   await page.goto(`/w/${workspace.id}/accounts/${account.id}`)
@@ -260,7 +261,11 @@ test("this month's card and the expenses panel show the month, in the display cu
   await expect(card).toContainText(/\+US\$[\d,]+\.\d\d/)
   await expect(card).not.toContainText('+US$0.00')
   await expect(card).not.toContainText('not included')
-  await expect(panel).toContainText('No expenses over the past year.')
+  // The panel too: the euros' expense, converted, where the dollars alone spent nothing
+  await expect(panel.locator('canvas')).toHaveCount(1)
+  await expect(panel.getByRole('button', { name: 'Converted to USD' })).toBeVisible()
+  await expect(panelOf(page, 'Balance').getByRole('button', { name: 'Converted to USD' })).toBeVisible()
+  await expect(panel).not.toContainText('No expenses over the past year.')
 })
 
 test("this month's card ranks its top four categories, the rest as Other, and a write re-ranks them", async ({
@@ -357,6 +362,18 @@ async function rewriteMonth(page: Page, rewrite: (month: { income: Figure; expen
     const body = await response.json()
     if (new URL(route.request().url()).searchParams.get('granularity') === 'MONTH')
       rewrite(body.buckets.at(-1))
+    await route.fulfill({ response, json: body })
+  })
+}
+
+type Bucket = { balance?: Figure; income?: Figure; expense?: Figure; net?: Figure }
+
+// Every bucket of Core's answers on a path rewritten, the history and the window alike
+async function rewriteBuckets(page: Page, path: string, rewrite: (bucket: Bucket) => void) {
+  await page.route(path, async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.buckets.forEach(rewrite)
     await route.fulfill({ response, json: body })
   })
 }
@@ -523,4 +540,51 @@ test('a month with nothing in it says nothing about conversion', async ({ page, 
   // Core answers an empty figure with nothing converted, which is not conversion failing
   await expect(page.getByRole('region', { name: 'This month' })).toContainText('No expenses this month')
   await expect(page.getByText(/Conversion unavailable|not included/)).toHaveCount(0)
+})
+
+const panelOf = (page: Page, heading: string) =>
+  page.locator('section', { has: page.getByRole('heading', { name: heading, exact: true }) })
+
+test('the balance and expenses panels name a currency their periods leave out', async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  const narrow = (figure?: Figure) => {
+    if (figure?.converted) figure.converted.coveredCurrencies = ['EUR']
+  }
+  await rewriteBuckets(page, '**/statistics/balances/series*', (bucket) => narrow(bucket.balance))
+  await rewriteBuckets(page, '**/statistics/cashflow*', (bucket) => narrow(bucket.expense))
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  const partly = 'Partly converted: USD not included in some periods'
+  await expect(panelOf(page, 'Balance')).toContainText(partly)
+  await expect(panelOf(page, 'Balance').locator('canvas')).toHaveCount(1)
+  await expect(panelOf(page, 'Expenses by month')).toContainText(partly)
+  await expect(panelOf(page, 'Expenses by month').locator('canvas')).toHaveCount(1)
+})
+
+test("with nothing converted the balance and expenses panels show the display currency's own accounts", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedTwoCurrencies(page, core, ledger)
+  const unconvert = (bucket: Bucket) => {
+    for (const figure of [bucket.balance, bucket.income, bucket.expense, bucket.net]) {
+      if (figure) figure.converted = null
+    }
+  }
+  await rewriteBuckets(page, '**/statistics/balances/series*', unconvert)
+  await rewriteBuckets(page, '**/statistics/cashflow*', unconvert)
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  const unavailable = 'Conversion unavailable · EUR accounts only'
+  await expect(panelOf(page, 'Balance')).toContainText(unavailable)
+  await expect(panelOf(page, 'Balance').locator('canvas')).toHaveCount(1)
+  await expect(panelOf(page, 'Expenses by month')).toContainText(unavailable)
+  await expect(panelOf(page, 'Expenses by month').locator('canvas')).toHaveCount(1)
+  await expect(panelOf(page, 'Balance')).not.toContainText('Converted to')
+  await expect(panelOf(page, 'Expenses by month')).not.toContainText('Converted to')
 })
