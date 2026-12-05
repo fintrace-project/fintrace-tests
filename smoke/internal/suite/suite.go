@@ -13,14 +13,15 @@ import (
 // Target is what every application's suite runs against. Client calls the application under test;
 // Core calls fintrace-core, which a suite for another application needs for setup and read-back.
 type Target struct {
-	Client *apiclient.Client
-	Core   *apiclient.Client
-	Token  auth.Token
-	DB     *db.DB
-	Report *report.Report
-	Zone   *time.Location
-	Dumps  string
-	Issuer string
+	Client       *apiclient.Client
+	Core         *apiclient.Client
+	PublicOrigin string
+	Token        auth.Token
+	DB           *db.DB
+	Report       *report.Report
+	Zone         *time.Location
+	Dumps        string
+	Issuer       string
 }
 
 type Func func(ctx context.Context, t Target)

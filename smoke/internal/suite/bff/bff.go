@@ -164,7 +164,7 @@ func (r *run) coreThroughTheEdge() {
 	w := decode[workspace](r)
 	r.track(w.ID)
 	r.check("its Location names the BFF, not Core's host", r.last.Header.Get("Location"),
-		r.Client.Base()+api+"/workspaces/"+w.ID)
+		r.PublicOrigin+api+"/workspaces/"+w.ID)
 	r.securityHeaders("Core's 201")
 	r.code(r.call(http.MethodGet, "/workspaces/"+w.ID, nil), 200, "read back")
 	r.check("the same workspace", decode[workspace](r).ID, w.ID)
@@ -471,7 +471,7 @@ func (r *run) securityHeaders(label string) {
 	once("X-Content-Type-Options", "nosniff")
 	once("Referrer-Policy", "no-referrer")
 	once("Content-Security-Policy", "")
-	https := strings.HasPrefix(r.Client.Base(), "https://")
+	https := strings.HasPrefix(r.PublicOrigin, "https://")
 	r.check(fmt.Sprintf("%s: HSTS exactly when the origin is https (%t)", label, https),
 		len(h.Values("Strict-Transport-Security")) == 1, https)
 }

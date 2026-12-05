@@ -47,6 +47,7 @@ func run() int {
 	apps := slices.Sorted(maps.Keys(suites))
 	appName := flag.String("app", "", "application to smoke-test: "+strings.Join(apps, ", "))
 	url := flag.String("url", "", "the application's base URL; defaults to its local port (fintrace-core 8080, fintrace-mok-importer 8090, fintrace-bff 8100)")
+	publicOrigin := flag.String("public-origin", "", "the origin the application answers as (BFF_PUBLIC_ORIGIN), when it is not --url — a deployed BFF reached over the LAN; defaults to --url")
 	coreURL := flag.String("core-url", "http://localhost:8080", "fintrace-core's base URL, for a suite that sets up or reads back through it")
 	dumps := flag.String("dumps", "../dumps", "directory of synthetic dumps, laid out as <format>/<size>/")
 	envFile := flag.String("env-file", "", "KEY=VALUE file for FINTRACE_OAUTH2_ISSUER_URI, FINTRACE_TEST_CLIENT_SECRET and POSTGRES_PASSWORD; the environment wins over it")
@@ -67,6 +68,9 @@ func run() int {
 	}
 	if *url == "" {
 		*url = target.url
+	}
+	if *publicOrigin == "" {
+		*publicOrigin = *url
 	}
 	loc, err := time.LoadLocation(*zone)
 	if err != nil {
@@ -103,14 +107,15 @@ func run() int {
 
 	rep := report.New(os.Stdout)
 	target.run(ctx, suite.Target{
-		Client: apiclient.New(*url, token.Access, hc),
-		Core:   apiclient.New(*coreURL, token.Access, hc),
-		Token:  token,
-		DB:     database,
-		Report: rep,
-		Zone:   loc,
-		Dumps:  *dumps,
-		Issuer: issuer,
+		Client:       apiclient.New(*url, token.Access, hc),
+		Core:         apiclient.New(*coreURL, token.Access, hc),
+		PublicOrigin: strings.TrimRight(*publicOrigin, "/"),
+		Token:        token,
+		DB:           database,
+		Report:       rep,
+		Zone:         loc,
+		Dumps:        *dumps,
+		Issuer:       issuer,
 	})
 	if !rep.Summary() {
 		return 1
