@@ -33,8 +33,11 @@ test("the heatmap shows the period's figures and the selected day's", async ({ p
   await page.goto(`/w/${ledger.workspace.id}`)
   const card = page.getByRole('region', { name: 'Daily spending' })
 
-  // Core's totals over the last twelve months: the lunch and the dinner, the bill being older
+  // Core's totals over the last twelve months: the lunch and the dinner, the bill being older; euros alone, so
+  // nothing converted
   await expect(card).toContainText('€42.50')
+  await expect(card).toContainText(/· EUR accounts/)
+  await expect(card).not.toContainText('Converted to')
   await expect(card.getByRole('gridcell', { selected: true })).toHaveCount(1)
   // Each of the day's figures a label and its value, apart on a phone
   await expect(card).toContainText(/Spent\s*−€12\.50/)
@@ -89,4 +92,122 @@ test("opening the feed on a day shows that day's operations alone", async ({ pag
 
   await page.getByRole('button', { name: 'Show every day' }).click()
   await expect(page.getByText('dinner')).toBeVisible()
+})
+
+// A dollar account with a dollar lunch today beside the euro days, so the heatmap holds two currencies
+async function seedDollars(page: Page, core: Core, { workspace }: Ledger) {
+  const dollars = await core.post<{ id: string }>(`/workspaces/${workspace.id}/accounts`, {
+    name: 'Dollars',
+    currency: 'USD',
+  })
+  await core.post(`/workspaces/${workspace.id}/operations`, {
+    amount: 5,
+    kind: 'EXPENSE',
+    accountId: dollars.id,
+    occurredAt: await localDaysAgo(page, 0),
+  })
+}
+
+type Figure = { converted: { coveredCurrencies: string[]; total?: number } | null }
+type Figures = { start: string; income: Figure; expense: Figure; net: Figure }
+
+// Core's daily cashflow, the heatmap's, rewritten: its days and its period's totals
+async function rewriteDays(
+  page: Page,
+  rewrite: (days: Figures[], totals: Figures & { perDay: Figures }) => void,
+) {
+  await page.route('**/statistics/cashflow*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    if (new URL(route.request().url()).searchParams.get('granularity') === 'DAY')
+      rewrite(body.buckets, body.totals)
+    await route.fulfill({ response, json: body })
+  })
+}
+
+test('with a second currency the heatmap converts it, counts every operation and hides the share of income', async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedDays(page, core, ledger)
+  await seedDollars(page, core, ledger)
+  await page.goto(`/w/${ledger.workspace.id}`)
+  const card = page.getByRole('region', { name: 'Daily spending' })
+
+  // The dollars' five converted at today's rate, so only the shape is fixed
+  await expect(card.getByRole('button', { name: 'Converted to EUR' })).toBeVisible()
+  await expect(card).not.toContainText('EUR accounts')
+  await expect(card).toContainText(/Spent\s*−€[\d,]+\.\d\d/)
+  await expect(card).not.toContainText(/Spent\s*−€12\.50/)
+  await expect(card).toContainText('3 transactions')
+  await expect(card).not.toContainText('of income')
+  await expect(card).not.toContainText(/not included|Partly converted|Conversion unavailable/)
+})
+
+test('the heatmap names a currency some day leaves out', async ({ page, core, ledger }) => {
+  await seedDays(page, core, ledger)
+  await seedDollars(page, core, ledger)
+  await rewriteDays(page, (days) => {
+    const expense = days.at(-1)!.expense.converted
+    if (expense) expense.coveredCurrencies = ['EUR']
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  const card = page.getByRole('region', { name: 'Daily spending' })
+  await expect(card).toContainText('Partly converted: USD not included in some periods')
+  await expect(card).toContainText('Transactions are counted in every currency.')
+})
+
+test('a day whose spending was not converted is no no-spend day', async ({ page, core, ledger }) => {
+  await seedDays(page, core, ledger)
+  // Yesterday's only spending in dollars
+  const dollars = await core.post<{ id: string }>(`/workspaces/${ledger.workspace.id}/accounts`, {
+    name: 'Dollars',
+    currency: 'USD',
+  })
+  const yesterday = await localDaysAgo(page, 1)
+  await core.post(`/workspaces/${ledger.workspace.id}/operations`, {
+    amount: 5,
+    kind: 'EXPENSE',
+    accountId: dollars.id,
+    occurredAt: yesterday,
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+  const card = page.getByRole('region', { name: 'Daily spending' })
+  const noSpendDays = card.locator('dl > div').filter({ hasText: 'No-spend days' }).locator('dd')
+  await expect(card.getByRole('button', { name: 'Converted to EUR' })).toBeVisible()
+  const counted = await noSpendDays.textContent()
+
+  // The same day with the dollars left out: it spent nothing that converted, but it did spend
+  await rewriteDays(page, (days) => {
+    const day = days.find((each) => each.start === yesterday.slice(0, 10))!
+    day.expense.converted = { ...day.expense.converted!, total: 0, coveredCurrencies: ['EUR'] }
+  })
+  await page.reload()
+  await expect(card).toContainText('Partly converted: USD not included in some periods')
+  await expect(noSpendDays).toHaveText(counted!)
+})
+
+test("with nothing converted the heatmap shows the display currency's own accounts", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedDays(page, core, ledger)
+  await seedDollars(page, core, ledger)
+  await rewriteDays(page, (days, totals) => {
+    for (const figures of [...days, totals, totals.perDay]) {
+      figures.income.converted = figures.expense.converted = figures.net.converted = null
+    }
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+
+  const card = page.getByRole('region', { name: 'Daily spending' })
+  await expect(card).toContainText('Conversion unavailable · EUR accounts only')
+  await expect(card).toContainText(/· EUR accounts/)
+  await expect(card).not.toContainText('Converted to')
+  await expect(card).toContainText('€42.50')
+  await expect(card).toContainText('2 transactions')
+  await expect(card).toContainText('43% of income')
 })
