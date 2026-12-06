@@ -1,217 +1,197 @@
 import type { Page } from '@playwright/test'
-import { expect, localDaysAgo, test, type Category, type Core, type Ledger } from './fixtures.ts'
+import { expect, localDaysAgo, test, type Account, type Core, type Ledger } from './fixtures.ts'
 
-async function category(core: Core, { workspace }: Ledger, name: string, parentId: string) {
-  return core.post<Category>(`/workspaces/${workspace.id}/categories`, { name, parentId })
-}
+const statisticsOf = (ledger: Ledger) => `/w/${ledger.workspace.id}/statistics`
+const tabs = (page: Page) => page.getByRole('navigation', { name: 'Statistics sections' })
+const periodKind = (page: Page) => page.getByRole('group', { name: 'Period type' })
 
-async function expense(
+async function operation(
   page: Page,
   core: Core,
-  { workspace, account }: Ledger,
-  amount: number,
-  categoryId: string,
-  days = 0,
+  { workspace }: Ledger,
+  { accountId, amount, kind, days }: { accountId: string; amount: number; kind: string; days: number },
 ) {
   await core.post(`/workspaces/${workspace.id}/operations`, {
     amount,
-    kind: 'EXPENSE',
-    accountId: account.id,
-    categoryId,
+    kind,
+    accountId,
     occurredAt: await localDaysAgo(page, days),
   })
 }
 
-// The panel holding a branch's breakdown, by its heading
-const branch = (page: Page, name: 'Expenses' | 'Income') =>
-  page.locator('section', { has: page.getByRole('heading', { name, exact: true }) })
+const account = (core: Core, { workspace }: Ledger, name: string, currency: string) =>
+  core.post<Account>(`/workspaces/${workspace.id}/accounts`, { name, currency })
 
-test('the breakdown drills into a category, shows its own money, and Back goes up a level', async ({
+// Exact: the header's user menu is "Account" while the user loads
+const accountsMenu = (page: Page) => page.getByRole('button', { name: 'Accounts', exact: true })
+
+// The account menu stays open while ticking, so it is closed by hand
+async function tickAccount(page: Page, name: string): Promise<void> {
+  await accountsMenu(page).click()
+  await page.getByRole('menuitemcheckbox', { name, exact: true }).click()
+  await page.keyboard.press('Escape')
+}
+
+test('the page and the old Charts address land on Summary, the filters kept', async ({ page, ledger }) => {
+  await page.goto(`${statisticsOf(ledger)}?period=all`)
+  await expect(page).toHaveURL(new RegExp(`/statistics/summary\\?period=all$`))
+  await expect(tabs(page).getByRole('link', { name: 'Summary' })).toHaveAttribute('aria-current', 'page')
+
+  await page.goto(`/w/${ledger.workspace.id}/charts?period=all`)
+  await expect(page).toHaveURL(new RegExp(`/statistics/summary\\?period=all$`))
+  await expect(periodKind(page).getByRole('button', { name: 'All time' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+})
+
+test('an old address shows what it showed', async ({ page, ledger }) => {
+  const year = await page.evaluate(() => String(new Date().getFullYear()))
+
+  // Charts' one account is the accounts picked, and with no period it showed this year
+  await page.goto(`/w/${ledger.workspace.id}/charts?account=${ledger.account.id}`)
+  await expect(page).toHaveURL(
+    new RegExp(`/statistics/summary\\?accounts=${ledger.account.id}&period=${year}$`),
+  )
+  await expect(accountsMenu(page)).toHaveText(/Wallet/)
+
+  // The old Statistics page was the breakdown: a switch to income opens Categories
+  await page.goto(`${statisticsOf(ledger)}?kind=INCOME`)
+  await expect(page).toHaveURL(new RegExp(`/statistics/categories\\?kind=INCOME$`))
+})
+
+test('switching tabs keeps the filters', async ({ page, ledger }) => {
+  await page.goto(`${statisticsOf(ledger)}/summary?period=all`)
+
+  await tabs(page).getByRole('link', { name: 'Categories' }).click()
+  await expect(page).toHaveURL(new RegExp(`/statistics/categories\\?period=all$`))
+  await expect(tabs(page).getByRole('link', { name: 'Categories' })).toHaveAttribute('aria-current', 'page')
+  await expect(periodKind(page).getByRole('button', { name: 'All time' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+
+  await tabs(page).getByRole('link', { name: 'Habits' }).click()
+  await expect(page).toHaveURL(new RegExp(`/statistics/habits\\?period=all$`))
+})
+
+test('the account menu picks several accounts, and all of them is every account again', async ({
   page,
   core,
   ledger,
 }) => {
-  const food = await category(core, ledger, 'Food', ledger.expenseRoot.id)
-  const groceries = await category(core, ledger, 'Groceries', food.id)
-  const rent = await category(core, ledger, 'Rent', ledger.expenseRoot.id)
-  await expense(page, core, ledger, 50, rent.id)
-  await expense(page, core, ledger, 30, groceries.id)
-  await expense(page, core, ledger, 10, food.id)
-  await core.post(`/workspaces/${ledger.workspace.id}/operations`, {
-    amount: 100,
-    kind: 'INCOME',
+  const savings = await account(core, ledger, 'Savings', 'EUR')
+  await account(core, ledger, 'Dollars', 'USD')
+  await page.goto(`${statisticsOf(ledger)}/summary`)
+
+  await tickAccount(page, 'Wallet')
+  const both = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return url.pathname.endsWith('/statistics/cashflow') && url.searchParams.getAll('accountIds').length === 2
+  })
+  await tickAccount(page, 'Savings')
+  expect((await both).status()).toBe(200)
+  await expect(accountsMenu(page)).toHaveText('2 accounts')
+  await expect(page).toHaveURL(new RegExp(`accounts=${ledger.account.id}%2C${savings.id}`))
+
+  await tickAccount(page, 'Dollars')
+  await expect(accountsMenu(page)).toHaveText('All accounts')
+  await expect(page).not.toHaveURL(/accounts=/)
+})
+
+test('a period running past the last operation says where they stop', async ({ page, core, ledger }) => {
+  await operation(page, core, ledger, {
     accountId: ledger.account.id,
-    occurredAt: await localDaysAgo(page, 0),
-  })
-
-  await page.goto(`/w/${ledger.workspace.id}/statistics`)
-  const expenses = branch(page, 'Expenses')
-  const rows = expenses.getByRole('list', { name: 'Expenses by category' }).getByRole('listitem')
-  // Core's rollup: Food carries its groceries and its own ten, Rent leads
-  await expect(expenses).toContainText('€90.00')
-  await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toHaveText(/Rent.*€50\.00/)
-  await expect(rows.nth(1)).toHaveText(/Food.*€40\.00/)
-
-  await rows.nth(1).getByRole('button').click()
-  await expect(page).toHaveURL(new RegExp(`expense=${food.id}`))
-  await expect(expenses.getByRole('navigation', { name: 'Category path' })).toContainText('All expenses')
-  await expect(rows).toHaveCount(2)
-  await expect(rows.nth(0)).toHaveText(/Groceries.*€30\.00/)
-  // The parent's selfTotal, a slice of its own (§11.2)
-  await expect(rows.nth(1)).toHaveText(/Food itself.*€10\.00/)
-
-  await page.goBack()
-  await expect(rows.nth(0)).toHaveText(/Rent.*€50\.00/)
-
-  // On a phone one branch at a time, behind the Categories page's switch
-  // The label is what a finger reaches, the radio inside it visually hidden; the radio follows the URL a render
-  // later, so its state is awaited rather than checked on the spot
-  await page.locator('label', { hasText: 'Income' }).click()
-  await expect(page.getByRole('radio', { name: 'Income' })).toBeChecked()
-  await expect(page).toHaveURL(/kind=INCOME/)
-  const income = branch(page, 'Income')
-  await expect(income.getByRole('list', { name: 'Income by category' })).toContainText(/Others.*€100\.00/)
-  await expect(expenses).toBeHidden()
-})
-
-test('the month dropdown picks all of a past year', async ({ page, core, ledger }) => {
-  const rent = await category(core, ledger, 'Rent', ledger.expenseRoot.id)
-  await expense(page, core, ledger, 5, rent.id, 400)
-  const lastYear = await page.evaluate(() => new Date(Date.now() - 400 * 86_400_000).getFullYear())
-
-  await page.goto(`/w/${ledger.workspace.id}/statistics`)
-  const expenses = branch(page, 'Expenses')
-  await expect(expenses).toContainText('No expenses in this period')
-
-  await page.getByRole('button', { name: /pick another month/ }).click()
-  const dropdown = page.getByRole('dialog')
-  for (let i = 0; i < 3 && !(await dropdown.getByText(`All of ${lastYear}`).isVisible()); i++) {
-    await dropdown.getByRole('button', { name: 'Previous year' }).click()
-  }
-  await dropdown.getByRole('button', { name: `All of ${lastYear}` }).click()
-
-  await expect(page).toHaveURL(new RegExp(`period=${lastYear}`))
-  await expect(
-    page.getByRole('button', { name: new RegExp(`^${lastYear}, pick another month`) }),
-  ).toBeVisible()
-  await expect(expenses.getByRole('list', { name: 'Expenses by category' })).toContainText(/Rent.*€5\.00/)
-})
-
-test("the overview's panel shows the five largest, the rest as Other, over the span picked", async ({
-  page,
-  core,
-  ledger,
-}) => {
-  const names = ['Rent', 'Food', 'Transport', 'Cafes', 'Books', 'Gifts']
-  for (const [at, name] of names.entries()) {
-    const each = await category(core, ledger, name, ledger.expenseRoot.id)
-    await expense(page, core, ledger, 60 - at * 10, each.id)
-  }
-  // Older than every span but All, and larger than all of them
-  const old = await category(core, ledger, 'Holiday', ledger.expenseRoot.id)
-  await expense(page, core, ledger, 500, old.id, 400)
-
-  await page.goto(`/w/${ledger.workspace.id}`)
-  const panel = page.locator('section', { has: page.getByRole('heading', { name: 'Expense breakdown' }) })
-  const rows = panel.getByRole('list', { name: 'Expenses by category' }).getByRole('listitem')
-  // 1M first: Gifts' ten is Core's "other"
-  await expect(rows).toHaveCount(6)
-  await expect(rows.nth(0)).toHaveText(/Rent.*€60\.00/)
-  await expect(rows.nth(5)).toHaveText(/Other.*€10\.00/)
-
-  await panel.getByRole('group', { name: 'Range' }).getByRole('button', { name: 'All' }).click()
-  await expect(rows.nth(0)).toHaveText(/Holiday.*€500\.00/)
-  await expect(rows.nth(5)).toHaveText(/Other.*€30\.00/)
-})
-
-// A euro expense on Groceries and a dollar one on Diner today, so the breakdown holds two currencies
-async function seedTwoCurrencies(page: Page, core: Core, ledger: Ledger) {
-  const groceries = await category(core, ledger, 'Groceries', ledger.expenseRoot.id)
-  const diner = await category(core, ledger, 'Diner', ledger.expenseRoot.id)
-  await expense(page, core, ledger, 12.5, groceries.id)
-  const dollars = await core.post<{ id: string }>(`/workspaces/${ledger.workspace.id}/accounts`, {
-    name: 'Dollars',
-    currency: 'USD',
-  })
-  await core.post(`/workspaces/${ledger.workspace.id}/operations`, {
-    amount: 5,
+    amount: 20,
     kind: 'EXPENSE',
-    accountId: dollars.id,
-    categoryId: diner.id,
-    occurredAt: await localDaysAgo(page, 0),
+    days: 200,
   })
-  return { diner }
-}
 
-type Total = { categoryId: string; total: { converted: { coveredCurrencies: string[] } | null } }
+  await page.goto(`${statisticsOf(ledger)}/summary?period=all`)
+  await expect(page.getByText(/^No operations after \w+ \d{4}\. The charts show/)).toBeVisible()
 
-// Core's expense totals, every row rewritten
-async function rewriteExpenseTotals(page: Page, rewrite: (row: Total) => void) {
-  await page.route('**/statistics/categories/totals*', async (route) => {
-    const response = await route.fetch()
-    const body = await response.json()
-    if (body.kind === 'EXPENSE') body.rows.forEach(rewrite)
-    await route.fulfill({ response, json: body })
+  // Last month, ended and after the last operation, holds none
+  const lastMonth = await page.evaluate(() => {
+    const now = new Date()
+    const month = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+    return `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, '0')}`
   })
-}
+  await page.goto(`${statisticsOf(ledger)}/summary?period=${lastMonth}`)
+  await expect(page.getByText(/^No operations after \w+ \d{4}, so this period has none\.$/)).toBeVisible()
 
-const expenseRows = (page: Page) =>
-  branch(page, 'Expenses').getByRole('list', { name: 'Expenses by category' }).getByRole('listitem')
-
-test('the breakdown converts every currency into the one picked, and says so', async ({
-  page,
-  core,
-  ledger,
-}) => {
-  await seedTwoCurrencies(page, core, ledger)
-  await page.goto(`/w/${ledger.workspace.id}/statistics`)
-  const expenses = branch(page, 'Expenses')
-
-  // The dollars' five converted at today's rate, so only the shape is fixed
-  await expect(expenseRows(page)).toHaveCount(2)
-  await expect(expenseRows(page).filter({ hasText: 'Groceries' })).toHaveText(/€12\.50/)
-  await expect(expenseRows(page).filter({ hasText: 'Diner' })).toHaveText(/€[\d,]+\.\d\d/)
-  await expect(expenses.getByRole('button', { name: 'Converted to EUR' })).toBeVisible()
-  await expect(page.getByText('accounts only')).toHaveCount(0)
-
-  await page.getByRole('group', { name: 'Shown in' }).getByRole('button', { name: 'USD' }).click()
-  await expect(expenseRows(page).filter({ hasText: 'Diner' })).toHaveText(/US\$5\.00/)
-  await expect(expenseRows(page).filter({ hasText: 'Groceries' })).toHaveText(/US\$[\d,]+\.\d\d/)
-  await expect(expenses.getByRole('button', { name: 'Converted to USD' })).toBeVisible()
+  // This month has only begun: no gap yet
+  await page.goto(`${statisticsOf(ledger)}/summary`)
+  await expect(page.getByRole('group', { name: 'Period summary' })).toBeVisible()
+  await expect(page.getByText(/^No operations after/)).toHaveCount(0)
 })
 
-test('a category with nothing converted is left out, and the panel names its currency', async ({
-  page,
-  core,
-  ledger,
-}) => {
-  const { diner } = await seedTwoCurrencies(page, core, ledger)
-  await rewriteExpenseTotals(page, (row) => {
-    if (row.categoryId === diner.id) row.total.converted = null
-    else if (row.total.converted) row.total.converted.coveredCurrencies = ['EUR']
-  })
-  await page.goto(`/w/${ledger.workspace.id}/statistics`)
+test('with operations up to today there is no banner', async ({ page, core, ledger }) => {
+  await operation(page, core, ledger, { accountId: ledger.account.id, amount: 20, kind: 'EXPENSE', days: 0 })
+  await page.goto(`${statisticsOf(ledger)}/summary`)
 
-  await expect(expenseRows(page)).toHaveCount(1)
-  await expect(expenseRows(page)).toHaveText(/Groceries.*€12\.50/)
-  await expect(branch(page, 'Expenses')).toContainText('USD not included: no rate')
+  await expect(page.getByRole('group', { name: 'Period summary' })).toBeVisible()
+  await expect(page.getByText(/^No operations after/)).toHaveCount(0)
 })
 
-test("with nothing converted the breakdown shows the picked currency's own accounts", async ({
+test("the cash flow tab shows a month's net, income and expenses", async ({ page, core, ledger }) => {
+  await operation(page, core, ledger, { accountId: ledger.account.id, amount: 100, kind: 'INCOME', days: 0 })
+  await operation(page, core, ledger, { accountId: ledger.account.id, amount: 30, kind: 'EXPENSE', days: 0 })
+  const year = await page.evaluate(() => String(new Date().getFullYear()))
+
+  await page.goto(`${statisticsOf(ledger)}/cash-flow`)
+  const months = page.getByRole('list', { name: `Months of ${year}` }).getByRole('listitem')
+  await expect(months).toHaveCount(1)
+  await expect(months.first()).toHaveText(/€70\.00.*\+€100\.00.*−€30\.00/)
+})
+
+test('the accounts tab shows balances by account, and by currency only for every account', async ({
   page,
   core,
   ledger,
 }) => {
-  await seedTwoCurrencies(page, core, ledger)
-  await rewriteExpenseTotals(page, (row) => {
-    row.total.converted = null
-  })
-  await page.goto(`/w/${ledger.workspace.id}/statistics`)
-  const expenses = branch(page, 'Expenses')
+  const dollars = await account(core, ledger, 'Dollars', 'USD')
+  await account(core, ledger, 'Savings', 'EUR')
+  await operation(page, core, ledger, { accountId: ledger.account.id, amount: 40, kind: 'INCOME', days: 1 })
+  await operation(page, core, ledger, { accountId: dollars.id, amount: 50, kind: 'INCOME', days: 1 })
 
-  await expect(expenses).toContainText('Conversion unavailable · EUR accounts only')
-  await expect(expenseRows(page)).toHaveCount(1)
-  await expect(expenseRows(page)).toHaveText(/Groceries.*€12\.50/)
-  await expect(expenses).not.toContainText('Converted to')
+  await page.goto(`${statisticsOf(ledger)}/accounts`)
+  const byAccount = page.locator('section', { has: page.getByRole('heading', { name: 'By account' }) })
+  const byCurrency = page.locator('section', { has: page.getByRole('heading', { name: 'By currency' }) })
+  await expect(byAccount).toContainText(/Wallet.*€40\.00/)
+  await expect(byAccount).toContainText(/Dollars.*US\$50\.00/)
+  await expect(byCurrency).toContainText('USD')
+  await expect(byCurrency).toContainText(/of the total/)
+
+  // Two of the three accounts, still two currencies: Core totals by currency over every account only
+  await tickAccount(page, 'Wallet')
+  await tickAccount(page, 'Dollars')
+  await expect(byAccount).not.toContainText('Savings')
+  await expect(byCurrency).toContainText('Balances by currency cover every account')
+})
+
+test('the habits tab draws a year per row for all time, and a month in its year', async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await operation(page, core, ledger, {
+    accountId: ledger.account.id,
+    amount: 10,
+    kind: 'EXPENSE',
+    days: 400,
+  })
+  await operation(page, core, ledger, { accountId: ledger.account.id, amount: 10, kind: 'EXPENSE', days: 0 })
+  const [thisYear, lastYear] = await page.evaluate(() => [
+    new Date().getFullYear(),
+    new Date(Date.now() - 400 * 86_400_000).getFullYear(),
+  ])
+
+  await page.goto(`${statisticsOf(ledger)}/habits?period=all`)
+  await expect(page.getByRole('grid', { name: `Daily activity in ${thisYear}` })).toBeVisible()
+  await expect(page.getByRole('grid', { name: `Daily activity in ${lastYear}` })).toBeVisible()
+
+  // This month: one grid, the rest of the year drawn but left out
+  await page.goto(`${statisticsOf(ledger)}/habits`)
+  await expect(page.getByRole('grid')).toHaveCount(1)
+  await expect(page.getByRole('gridcell', { name: /outside the period/ }).first()).toBeAttached()
 })

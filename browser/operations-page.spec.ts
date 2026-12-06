@@ -27,10 +27,10 @@ test('an operation added on the Operations page clears the form and leads the fe
   await expect(page).toHaveURL(new RegExp(`/w/${workspace.id}/operations$`))
 })
 
-test('the tab bar puts Operations in the middle', async ({ page, ledger }) => {
+test('the tab bar holds Operations on a phone', async ({ page, ledger }) => {
   await page.goto(`/w/${ledger.workspace.id}/operations`)
   const tabs = page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('link')
-  await expect(tabs).toHaveText(['Overview', 'Accounts', 'Operations', 'Statistics', 'Charts'])
+  await expect(tabs).toHaveText(['Overview', 'Accounts', 'Operations', 'Statistics'])
   await expect(tabs.nth(2)).toHaveAttribute('aria-current', 'page')
 })
 

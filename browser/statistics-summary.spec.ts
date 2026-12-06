@@ -37,43 +37,46 @@ function seriesRequest(page: Page, matches: (query: URLSearchParams) => boolean)
   })
 }
 
-const chartsOf = (ledger: Ledger) => `/w/${ledger.workspace.id}/charts`
+const chartsOf = (ledger: Ledger) => `/w/${ledger.workspace.id}/statistics/summary`
 const balanceIn = (page: Page, currency: string) =>
   page.getByRole('heading', { name: `Balance in ${currency}` })
+// Month · Year · All time, over the stepper
+const periodKind = (page: Page) => page.getByRole('group', { name: 'Period type' })
 
-test('the period bar sets the window and the granularity', async ({ page, core, ledger }) => {
+test('the period switch sets the window and the granularity', async ({ page, core, ledger }) => {
   await seedHistory(page, core, ledger)
-  const { year, month, monthName } = await page.evaluate(() => {
+  const { year, month } = await page.evaluate(() => {
     const now = new Date()
     return {
       year: String(now.getFullYear()),
       month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`,
-      monthName: now.toLocaleDateString('en', { month: 'long' }),
     }
   })
 
-  // This year by default: from its first day
-  const yearly = seriesRequest(page, (query) => query.get('from') === `${year}-01-01`)
-  await page.goto(chartsOf(ledger))
-  expect((await yearly).status()).toBe(200)
-  const bar = page.getByRole('group', { name: 'Period', exact: true })
-  await expect(bar.getByRole('button', { name: 'This year' })).toHaveAttribute('aria-pressed', 'true')
-
-  // A month is drawn by day
+  // This month by default, drawn by day, the address left bare
   const daily = seriesRequest(
     page,
     (query) => query.get('granularity') === 'DAY' && query.get('from') === `${month}-01`,
   )
-  await bar.getByRole('button', { name: /pick another month/ }).click()
-  await page
-    .getByRole('dialog')
-    .getByRole('button', { name: new RegExp(`^${monthName} ${year}$`) })
-    .click()
+  await page.goto(chartsOf(ledger))
   expect((await daily).status()).toBe(200)
-  await expect(page).toHaveURL(new RegExp(`period=${month}`))
+  await expect(periodKind(page).getByRole('button', { name: 'Month' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(page).not.toHaveURL(/period=/)
 
-  await bar.getByRole('button', { name: 'All time' }).click()
-  await expect(bar.getByRole('button', { name: 'All time' })).toHaveAttribute('aria-pressed', 'true')
+  const yearly = seriesRequest(page, (query) => query.get('from') === `${year}-01-01`)
+  await periodKind(page).getByRole('button', { name: 'Year' }).click()
+  expect((await yearly).status()).toBe(200)
+  await expect(page).toHaveURL(new RegExp(`period=${year}`))
+  await expect(page.getByRole('button', { name: `${year}, pick another year` })).toBeVisible()
+
+  await periodKind(page).getByRole('button', { name: 'All time' }).click()
+  await expect(periodKind(page).getByRole('button', { name: 'All time' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await expect(page).toHaveURL(/period=all/)
   await expect(balanceIn(page, 'EUR')).toBeVisible()
 })
@@ -164,7 +167,8 @@ async function narrowOneBucket(page: Page) {
 test('a partly covered period is marked under each chart', async ({ page, core, ledger }) => {
   await seedHistory(page, core, ledger)
   await narrowOneBucket(page)
-  await page.goto(chartsOf(ledger))
+  // All time, so the dollars' income falls inside the bars
+  await page.goto(`${chartsOf(ledger)}?period=all`)
 
   await expect(page.getByRole('heading', { name: ALL_IN_EUR, exact: true })).toBeVisible()
   await expect(page.getByText('Partly converted: USD not included in some periods')).toHaveCount(2)
@@ -182,8 +186,10 @@ test('the summary under All shows converted totals and no saved share', async ({
   await seedHistory(page, core, ledger)
   await page.goto(`${chartsOf(ledger)}?period=all`)
 
-  // Both incomes, the dollars converted at their day's rate, and the euro expense as it was
-  await expect(summaryOf(page)).toHaveText([/^€[\d,]+\.\d\d$/, /€30\.00/, /€/, '—'])
+  // Both incomes, the dollars converted at their day's rate, and the euro expense as it was; Saved is per currency
+  // in Core, so under All there is none
+  await expect(summaryOf(page)).toHaveText([/^€[\d,]+\.\d\d$/, /€30\.00/, /€/])
+  await expect(page.getByRole('group', { name: 'Period summary' })).not.toContainText('Saved')
 })
 
 // The summary's figures in order: income, expenses, net, saved
@@ -203,7 +209,7 @@ test("the summary shows the period's income, expenses, net and what was saved", 
   await expect(summaryOf(page)).toHaveText([/€100\.00/, /€30\.00/, /€70\.00/, '70%'])
 })
 
-test('with no income in the period, Saved is blank', async ({ page, core, ledger }) => {
+test('with no income in the period, Saved says so', async ({ page, core, ledger }) => {
   await core.post(`/workspaces/${ledger.workspace.id}/operations`, {
     amount: 30,
     kind: 'EXPENSE',
@@ -212,7 +218,7 @@ test('with no income in the period, Saved is blank', async ({ page, core, ledger
   })
   await page.goto(chartsOf(ledger))
 
-  await expect(summaryOf(page)).toHaveText([/€0\.00/, /€30\.00/, /€30\.00/, '—'])
+  await expect(summaryOf(page)).toHaveText([/€0\.00/, /€30\.00/, /€30\.00/, 'No income in this period'])
 })
 
 test('with one currency held there is nothing to switch', async ({ page, core, ledger }) => {
@@ -231,39 +237,49 @@ test('with one currency held there is nothing to switch', async ({ page, core, l
   await expect(currencyMenu(page)).toHaveCount(0)
 })
 
+// Exact: the header's user menu is "Account" while the user loads
+const accountsMenu = (page: Page) => page.getByRole('button', { name: 'Accounts', exact: true })
+
+// The account menu stays open while ticking, so it is closed by hand
+async function tickAccount(page: Page, name: string): Promise<void> {
+  await accountsMenu(page).click()
+  await page.getByRole('menuitemcheckbox', { name, exact: true }).click()
+  await page.keyboard.press('Escape')
+}
+
 test('picking an account draws its currency and hides the currency menu', async ({ page, core, ledger }) => {
   const dollars = await seedHistory(page, core, ledger)
   await page.goto(chartsOf(ledger))
   await expect(currencyMenu(page)).toBeVisible()
 
   const narrowed = seriesRequest(page, (query) => query.get('accountIds') === dollars.id)
-  await page.getByRole('button', { name: 'Account' }).click()
-  await page.getByRole('menuitem', { name: 'Dollars' }).click()
+  await tickAccount(page, 'Dollars')
   expect((await narrowed).status()).toBe(200)
 
   await expect(balanceIn(page, 'USD')).toBeVisible()
   await expect(currencyMenu(page)).toHaveCount(0)
-  await expect(page).toHaveURL(new RegExp(`account=${dollars.id}`))
+  await expect(page).toHaveURL(new RegExp(`accounts=${dollars.id}`))
 })
 
 test('the address keeps the chart across a reload', async ({ page, core, ledger }) => {
   await seedHistory(page, core, ledger)
   await page.goto(chartsOf(ledger))
 
-  const bar = page.getByRole('group', { name: 'Period', exact: true })
-  await bar.getByRole('button', { name: 'All time' }).click()
+  await periodKind(page).getByRole('button', { name: 'All time' }).click()
   await pickCurrency(page, 'USD')
   await expect(page).toHaveURL(/currency=USD/)
 
   await page.reload()
-  await expect(bar.getByRole('button', { name: 'All time' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(periodKind(page).getByRole('button', { name: 'All time' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
   await expect(currencyMenu(page)).toHaveText('USD')
   await expect(balanceIn(page, 'USD')).toBeVisible()
 
-  await page.getByRole('button', { name: 'Account' }).click()
-  await page.getByRole('menuitem', { name: 'Wallet' }).click()
+  await tickAccount(page, 'Wallet')
   await page.reload()
-  await expect(page.getByRole('button', { name: 'Account' })).toHaveText(/Wallet/)
+  await expect(accountsMenu(page)).toHaveText(/Wallet/)
   await expect(balanceIn(page, 'EUR')).toBeVisible()
 })
 
@@ -288,24 +304,26 @@ test('a write elsewhere refreshes the chart on return', async ({ page, core, led
 
 test('the income and expenses panel follows the period and the account', async ({ page, core, ledger }) => {
   const dollars = await seedHistory(page, core, ledger)
-  const year = await page.evaluate(() => String(new Date().getFullYear()))
+  const month = await page.evaluate(() => {
+    const now = new Date()
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+  })
   const cashflow = (matches: (query: URLSearchParams) => boolean) =>
     page.waitForResponse((response) => {
       const url = new URL(response.url())
       return url.pathname.endsWith('/statistics/cashflow') && matches(url.searchParams)
     })
 
-  const yearly = cashflow((query) => query.get('from') === `${year}-01-01`)
+  const monthly = cashflow((query) => query.get('from') === `${month}-01`)
   await page.goto(chartsOf(ledger))
-  expect((await yearly).status()).toBe(200)
+  expect((await monthly).status()).toBe(200)
   const panel = page.locator('section', {
     has: page.getByRole('heading', { name: 'Income and expenses in EUR' }),
   })
   await expect(panel.locator('canvas').first()).toBeVisible()
 
   const narrowed = cashflow((query) => query.get('accountIds') === dollars.id)
-  await page.getByRole('button', { name: 'Account' }).click()
-  await page.getByRole('menuitem', { name: 'Dollars' }).click()
+  await tickAccount(page, 'Dollars')
   expect((await narrowed).status()).toBe(200)
   await expect(page.getByRole('heading', { name: 'Income and expenses in USD' })).toBeVisible()
 })
@@ -350,13 +368,16 @@ for (const [gesture, pause] of [
 ] as const) {
   test(`${gesture} over the chart shows no tooltip`, async ({ page, core, ledger }) => {
     await seedHistory(page, core, ledger)
-    await page.goto(chartsOf(ledger))
+    // All time, so the finger crosses a drawn line
+    await page.goto(`${chartsOf(ledger)}?period=all`)
     const chart = page
       .locator('section', { has: balanceIn(page, 'EUR') })
       .locator('canvas')
       .first()
     await expect(chart).toBeVisible()
 
+    // On a phone the chart starts below the filters and the figures: a touch off screen reaches nothing
+    await chart.scrollIntoViewIfNeeded()
     const box = (await chart.boundingBox())!
     const x = box.x + box.width * 0.6
     const steps = Array.from({ length: 6 }, (_, step) => ({
@@ -379,6 +400,7 @@ test("a tap on the chart shows that bucket's balance", async ({ page, core, ledg
     .first()
   await expect(chart).toBeVisible()
 
+  await chart.scrollIntoViewIfNeeded()
   const box = (await chart.boundingBox())!
   await touch(page, [{ x: box.x + box.width * 0.7, y: box.y + box.height * 0.5 }])
 
