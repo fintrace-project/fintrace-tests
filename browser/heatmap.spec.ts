@@ -47,8 +47,11 @@ test("the heatmap shows the period's figures and the selected day's", async ({ p
   await expect(card).toContainText('43% of income')
 
   const modes = card.getByRole('group', { name: 'Show' })
-  await modes.getByRole('button', { name: 'Transactions' }).click()
-  await expect(card).toContainText('3 transactions')
+  // The salary alone, with no share: income is what the shares are of
+  await modes.getByRole('button', { name: 'Income' }).click()
+  await expect(card).toContainText(/€100\.00\s*income/)
+  await expect(card).not.toContainText('of income')
+  await expect(card.getByRole('gridcell', { name: /€100\.00 income/ })).toHaveCount(1)
   await modes.getByRole('button', { name: 'Net flow' }).click()
   await expect(card).toContainText('€57.50')
   // Core's netRatio, 0.575, as the share saved
