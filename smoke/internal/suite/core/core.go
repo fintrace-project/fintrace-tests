@@ -146,8 +146,10 @@ type currencyTotals struct {
 	AsOf   string `json:"asOf"`
 	Totals struct {
 		ByCurrency []struct {
-			Currency string  `json:"currency"`
-			Total    float64 `json:"total"`
+			Currency    string   `json:"currency"`
+			Total       float64  `json:"total"`
+			Change      *float64 `json:"change"`
+			ChangeRatio *float64 `json:"changeRatio"`
 		} `json:"byCurrency"`
 		Converted json.RawMessage `json:"converted"`
 	} `json:"totals"`
@@ -349,6 +351,25 @@ func (r *run) balances(ws, cash, card string) {
 	r.check("asOf is echoed", past.AsOf, "2000-01-01")
 	r.check("EUR listed at zero", len(past.Totals.ByCurrency) == 1 && past.Totals.ByCurrency[0].Total == 0, true)
 
+	r.Report.Note("change since a date")
+	r.check("no change without since", len(t.Totals.ByCurrency) == 1 && t.Totals.ByCurrency[0].Change == nil, true)
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/currencies?since=2000-01-01", nil), 200,
+		"currency totals read since a date")
+	since := decode[currencyTotals](r)
+	if len(since.Totals.ByCurrency) == 1 {
+		eur := since.Totals.ByCurrency[0]
+		r.check("EUR change = cash + card, from zero", eur.Change != nil && *eur.Change == 87.5, true)
+		r.check("no ratio from a zero start", eur.ChangeRatio == nil, true)
+	}
+	var convertedSince struct {
+		Change *float64 `json:"change"`
+	}
+	r.check("converted is readable", json.Unmarshal(since.Totals.Converted, &convertedSince), nil)
+	r.check("converted EUR change = cash + card", convertedSince.Change != nil && *convertedSince.Change == 87.5, true)
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/currencies?asOf=2000-01-01&since=2000-01-02", nil),
+		400, "since after asOf is refused")
+	r.problem("VALIDATION_FAILED")
+
 	// Everything happened this month, so the series starts and ends in it: one bucket, today's balance
 	r.Report.Note("balance over time")
 	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/series?granularity=MONTH", nil), 200,
@@ -430,7 +451,10 @@ func (r *run) topCategories(ws, food string) {
 	r.code(r.call(http.MethodGet, path+"?kind=EXPENSE&currency=EUR&limit=0", nil), 400, "a limit of 0 is refused")
 	r.problem("VALIDATION_FAILED")
 	r.code(r.call(http.MethodGet, path+"?kind=EXPENSE&currency=EUR&limit=101", nil), 400, "a limit over 100 is refused")
-	r.code(r.call(http.MethodGet, path+"?kind=EXPENSE&limit=1", nil), 400, "a missing currency is refused")
+	r.code(r.call(http.MethodGet, path+"?kind=EXPENSE&limit=1", nil), 200, "top expense categories read in every currency")
+	all := decode[topCategories](r)
+	r.check("every currency: the EUR total = the lunch alone", figure(all.Total, "EUR"), 12.5)
+	r.check("every currency: one row, food's", len(all.Rows) == 1 && all.Rows[0].CategoryID == food, true)
 }
 
 func (r *run) replay(ws, cash string) {
