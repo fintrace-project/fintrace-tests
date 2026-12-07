@@ -77,8 +77,9 @@ type balanceSeries struct {
 
 type amounts struct {
 	ByCurrency []struct {
-		Currency string  `json:"currency"`
-		Total    float64 `json:"total"`
+		Currency string   `json:"currency"`
+		Total    float64  `json:"total"`
+		Ratio    *float64 `json:"ratio"`
 	} `json:"byCurrency"`
 }
 
@@ -111,6 +112,20 @@ type categoryTotals struct {
 		SelfTotal  amounts `json:"selfTotal"`
 		Total      amounts `json:"total"`
 	} `json:"rows"`
+}
+
+type weekdays struct {
+	From     string `json:"from"`
+	To       string `json:"to"`
+	Weekdays []struct {
+		Weekday string  `json:"weekday"`
+		Days    int     `json:"days"`
+		Average amounts `json:"average"`
+	} `json:"weekdays"`
+	Day *struct {
+		Weekday string  `json:"weekday"`
+		Expense amounts `json:"expense"`
+	} `json:"day"`
 }
 
 type topCategories struct {
@@ -206,6 +221,7 @@ func Run(ctx context.Context, t suite.Target) {
 	r.balances(ws, cash, card)
 	r.categoryTotals(ws, food)
 	r.topCategories(ws, food)
+	r.weekdays(ws)
 	r.replay(ws, cash)
 	r.recorder(ws)
 	r.feeds(ws, cash, card)
@@ -455,6 +471,48 @@ func (r *run) topCategories(ws, food string) {
 	all := decode[topCategories](r)
 	r.check("every currency: the EUR total = the lunch alone", figure(all.Total, "EUR"), 12.5)
 	r.check("every currency: one row, food's", len(all.Rows) == 1 && all.Rows[0].CategoryID == food, true)
+}
+
+// Today's lunch is the one expense, and today the period's one day: its weekday averages the lunch at the mean, every
+// other weekday has no day in it
+func (r *run) weekdays(ws string) {
+	r.Report.Note("spending by weekday")
+	path := "/workspaces/" + ws + "/statistics/weekdays"
+	now := time.Now().In(r.Zone)
+	today := now.Format("2006-01-02")
+	todayAt := (int(now.Weekday()) + 6) % 7 // Monday first
+
+	r.code(r.call(http.MethodGet, path+"?day="+today, nil), 200, "spending by weekday read")
+	w := decode[weekdays](r)
+	r.check("from starts at the lunch, today", w.From, today)
+	r.check("to is today", w.To, today)
+	r.check("seven rows, Monday first", len(w.Weekdays) == 7 && w.Weekdays[0].Weekday == "MONDAY", true)
+	if len(w.Weekdays) == 7 {
+		row := w.Weekdays[todayAt]
+		r.check("today's weekday has one day", row.Days, 1)
+		r.check("its EUR average = the lunch alone", figure(row.Average, "EUR"), 12.5)
+		r.check("its EUR ratio to the mean = 1", ratioOf(row.Average, "EUR"), 1.0)
+		r.check("the next weekday has no day", w.Weekdays[(todayAt+1)%7].Days, 0)
+	}
+	r.check("today is answered as the day", w.Day != nil, true)
+	if w.Day != nil {
+		r.check("the day's EUR spending = the lunch", figure(w.Day.Expense, "EUR"), 12.5)
+		r.check("the day against its weekday's average = 1", ratioOf(w.Day.Expense, "EUR"), 1.0)
+	}
+
+	tomorrow := now.AddDate(0, 0, 1).Format("2006-01-02")
+	r.code(r.call(http.MethodGet, path+"?day="+tomorrow, nil), 400, "a day after today is refused")
+	r.problem("VALIDATION_FAILED")
+	r.code(r.call(http.MethodGet, path+"?from=2026-03-01&to=2026-01-01", nil), 400, "from after to is refused")
+}
+
+func ratioOf(a amounts, currency string) any {
+	for _, each := range a.ByCurrency {
+		if each.Currency == currency && each.Ratio != nil {
+			return *each.Ratio
+		}
+	}
+	return "missing"
 }
 
 func (r *run) replay(ws, cash string) {
