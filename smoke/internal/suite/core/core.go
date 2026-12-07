@@ -418,6 +418,31 @@ func (r *run) balances(ws, cash, card string) {
 	}
 	r.check("the period's EUR expense = 12.50", figure(c.Totals.Expense, "EUR"), 12.5)
 	r.check("the period's EUR count = 1", countOf(c.Totals.Count, "EUR"), int64(1))
+
+	// For one account a transfer is its own income or expense: the 30 left cash and reached card (§11.4)
+	r.Report.Note("cashflow with one account's transfers")
+	flow := "/workspaces/" + ws + "/statistics/cashflow?granularity=MONTH&includeTransfers=true"
+	r.code(r.call(http.MethodGet, flow+"&accountIds="+cash, nil), 200, "cash's cashflow read with its transfers")
+	c = decode[cashflow](r)
+	r.check("one bucket, this month's", len(c.Buckets) == 1 && c.Buckets[0].Start == month, true)
+	if len(c.Buckets) == 1 {
+		b := c.Buckets[0]
+		r.check("cash's EUR expense = the lunch + the 30 out", figure(b.Expense, "EUR"), 42.5)
+		r.check("the lunch and the outgoing leg counted", countOf(b.Count, "EUR"), int64(2))
+	}
+	r.code(r.call(http.MethodGet, flow+"&accountIds="+card, nil), 200, "card's cashflow read with its transfers")
+	c = decode[cashflow](r)
+	r.check("one bucket, this month's", len(c.Buckets) == 1 && c.Buckets[0].Start == month, true)
+	if len(c.Buckets) == 1 {
+		b := c.Buckets[0]
+		r.check("card's EUR income = the 30 in", figure(b.Income, "EUR"), 30.0)
+		r.check("the incoming leg counted, the anchor not", countOf(b.Count, "EUR"), int64(1))
+	}
+	r.code(r.call(http.MethodGet, flow, nil), 400, "transfers without an account are refused")
+	r.problem("VALIDATION_FAILED")
+	r.code(r.call(http.MethodGet, flow+"&accountIds="+cash+"&accountIds="+card, nil), 400,
+		"transfers across two accounts are refused")
+	r.problem("VALIDATION_FAILED")
 }
 
 // The lunch is the one expense, booked to food and rolled up into the expense root; the anchors and the transfer are
