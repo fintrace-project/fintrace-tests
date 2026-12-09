@@ -122,7 +122,8 @@ type weekdays struct {
 		Days    int     `json:"days"`
 		Average amounts `json:"average"`
 	} `json:"weekdays"`
-	Day *struct {
+	PerDay amounts `json:"perDay"`
+	Day    *struct {
 		Weekday string  `json:"weekday"`
 		Expense amounts `json:"expense"`
 	} `json:"day"`
@@ -519,6 +520,8 @@ func (r *run) weekdays(ws string) {
 		r.check("its EUR ratio to the mean = 1", ratioOf(row.Average, "EUR"), 1.0)
 		r.check("the next weekday has no day", w.Weekdays[(todayAt+1)%7].Days, 0)
 	}
+	r.check("the EUR daily mean = the lunch over the one day", figure(w.PerDay, "EUR"), 12.5)
+	r.check("the daily mean carries no ratio", ratioOf(w.PerDay, "EUR"), "missing")
 	r.check("today is answered as the day", w.Day != nil, true)
 	if w.Day != nil {
 		r.check("the day's EUR spending = the lunch", figure(w.Day.Expense, "EUR"), 12.5)
