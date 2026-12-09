@@ -195,3 +195,84 @@ test('the habits tab draws a year per row for all time, and a month in its year'
   await expect(page.getByRole('grid')).toHaveCount(1)
   await expect(page.getByRole('gridcell', { name: /outside the period/ }).first()).toBeAttached()
 })
+
+const weekdaysCard = (page: Page) => page.getByRole('region', { name: 'Spending by weekday' })
+
+test('the habits tab shows spending by weekday over the same period', async ({ page, core, ledger }) => {
+  // Today and 400 days back, a weekday apart
+  await operation(page, core, ledger, {
+    accountId: ledger.account.id,
+    amount: 10,
+    kind: 'EXPENSE',
+    days: 400,
+  })
+  await operation(page, core, ledger, { accountId: ledger.account.id, amount: 10, kind: 'EXPENSE', days: 0 })
+  const first = (await localDaysAgo(page, 400)).slice(0, 10)
+  const firstShown = await page.evaluate(
+    (iso) =>
+      new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' }).format(
+        new Date(`${iso}T00:00`),
+      ),
+    first,
+  )
+
+  // All time starts at the first expense, as the heatmap's does; a figure per weekday, Monday first
+  await page.goto(`${statisticsOf(ledger)}/habits?period=all`)
+  const card = weekdaysCard(page)
+  await expect(card).toContainText(`${firstShown} –`)
+  await expect(card.locator('dt')).toHaveText(['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'])
+  // Core's daily mean over the same days: 20 over the 401 from the first expense to today
+  await expect(card).toContainText('Avg per day €0.05')
+})
+
+// Core's weekdays rewritten: each row's average and its ratio to the daily mean, in euros alone
+async function rewriteWeekdays(page: Page, rows: [number, number][]) {
+  await page.route('**/statistics/weekdays*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    body.weekdays.forEach((row: { average: object }, index: number) => {
+      const [total, ratio] = rows[index]!
+      row.average = { byCurrency: [{ currency: 'EUR', total, ratio }], converted: null }
+    })
+    await route.fulfill({ response, json: body })
+  })
+}
+
+test("the most expensive weekday is named, and each weekday's figure read out", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await operation(page, core, ledger, { accountId: ledger.account.id, amount: 10, kind: 'EXPENSE', days: 0 })
+  await rewriteWeekdays(page, [
+    [1, 0.1],
+    [2, 0.2],
+    [3, 0.3],
+    [4, 0.4],
+    [5, 0.5],
+    [25, 2.5],
+    [10, 1],
+  ])
+  await page.goto(`${statisticsOf(ledger)}/habits?period=all`)
+
+  const card = weekdaysCard(page)
+  await expect(card).toContainText(
+    'Saturday is your most expensive day: you spend 150% more than on an average day.',
+  )
+  await expect(card.locator('dd')).toHaveText([
+    '€1.00',
+    '€2.00',
+    '€3.00',
+    '€4.00',
+    '€5.00',
+    '€25.00',
+    '€10.00',
+  ])
+})
+
+test('a period with no spending says so', async ({ page, ledger }) => {
+  await page.goto(`${statisticsOf(ledger)}/habits?period=all`)
+  const card = weekdaysCard(page)
+  await expect(card).toContainText('No spending in this period.')
+  await expect(card).not.toContainText('Avg per day')
+})

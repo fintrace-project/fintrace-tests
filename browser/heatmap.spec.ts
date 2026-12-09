@@ -65,6 +65,68 @@ test("the heatmap shows the period's figures and the selected day's", async ({ p
   await expect(card.getByRole('gridcell', { selected: true })).toBeFocused()
 })
 
+test("the selected day is set against its weekday's average", async ({ page, core, ledger }) => {
+  await seedDays(page, core, ledger)
+  await page.goto(`/w/${ledger.workspace.id}`)
+  const card = page.getByRole('region', { name: 'Daily spending' })
+  const selected = card.getByRole('gridcell', { selected: true })
+
+  // Today's lunch the only spending on its weekday in the last twelve months: far above that weekday's average, whose
+  // exact figure turns on how many of that weekday the window holds
+  await expect(card.locator('b', { hasText: /^\+[\d,]+%$/ })).toHaveClass(/text-negative/)
+  await expect(card).toContainText(/\+[\d,]+% vs your average \w+/)
+
+  // A day with nothing spent gets no line, its figures saying so already; each checked once Core has answered for it
+  const noLineOn = async (days: number, ...keys: string[]) => {
+    const day = (await localDaysAgo(page, days)).slice(0, 10)
+    const answered = page.waitForResponse(
+      (response) => response.url().includes('/statistics/weekdays?') && response.url().includes(`day=${day}`),
+    )
+    for (const key of keys) await page.keyboard.press(key)
+    await answered
+    await expect(card).not.toContainText('vs your average')
+  }
+  await selected.focus()
+  // A week back, the same weekday, its average above nothing
+  await noLineOn(7, 'ArrowLeft')
+  // Yesterday, whose weekday spent nothing all year, so has no average to be set against
+  await noLineOn(1, 'ArrowRight', 'ArrowUp')
+})
+
+// Core's selected day against its weekday's average, its ratio rewritten
+async function rewriteDayRatio(page: Page, ratio: number) {
+  await page.route('**/statistics/weekdays*', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    const expense = body.day?.expense
+    if (expense) {
+      for (const amount of expense.byCurrency) amount.ratio = ratio
+      if (expense.converted) expense.converted.ratio = ratio
+    }
+    await route.fulfill({ response, json: body })
+  })
+}
+
+test("a day below its weekday's average reads as a fall, and one at it as the same", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await seedDays(page, core, ledger)
+  await rewriteDayRatio(page, 0.51)
+  await page.goto(`/w/${ledger.workspace.id}`)
+  const card = page.getByRole('region', { name: 'Daily spending' })
+
+  await expect(card).toContainText(/−49% vs your average \w+/)
+  await expect(card.locator('b', { hasText: '−49%' })).toHaveClass(/text-positive/)
+
+  // A difference under half a percent rounds to none
+  await page.unrouteAll()
+  await rewriteDayRatio(page, 1.004)
+  await page.reload()
+  await expect(card).toContainText(/Same as your average \w+/)
+})
+
 test('a year with operations is offered and shown whole', async ({ page, core, ledger }) => {
   await seedDays(page, core, ledger)
   const lastYear = await page.evaluate(() => new Date(Date.now() - 400 * 86_400_000).getFullYear())
