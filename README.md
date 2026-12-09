@@ -54,6 +54,8 @@ the host needs neither Node nor a browser. The workspace's `./run-web-ui-tests.s
 
 ```bash
 ./run-web-ui-tests.sh                       # from the workspace root
+./run-web-ui-tests.sh --spec heatmap        # one spec file, repeatable; sign-in still runs first
+./run-web-ui-tests.sh --no-logout           # every flow, the session left signed in
 ./run-web-ui-tests.sh -- --grep placeholder # flags after -- go to `playwright test`
 ```
 
