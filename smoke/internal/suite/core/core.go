@@ -225,7 +225,7 @@ func Run(ctx context.Context, t suite.Target) {
 	r.weekdays(ws)
 	r.replay(ws, cash)
 	r.recorder(ws)
-	r.feeds(ws, cash, card)
+	r.feeds(ws, cash, card, food)
 	r.lifecycle()
 
 	r.Report.Section("12. Clean up")
@@ -570,7 +570,7 @@ func (r *run) recorder(ws string) {
 	}
 }
 
-func (r *run) feeds(ws, cash, card string) {
+func (r *run) feeds(ws, cash, card, food string) {
 	r.Report.Section("10. Feeds")
 	feed := "/workspaces/" + ws + "/feed"
 	cashFeed := "/workspaces/" + ws + "/accounts/" + cash + "/feed"
@@ -587,6 +587,13 @@ func (r *run) feeds(ws, cash, card string) {
 	r.check("card: its anchor and the transfer, a zero difference being no item", kinds(page), "BALANCE_ANCHOR,TRANSFER")
 	r.check("card is the transfer's target", sideOf(page), "TARGET")
 	r.code(r.call(http.MethodGet, feed+"?kinds=BALANCE_ANCHOR", nil), 400, "a kind the workspace's feed never has is refused")
+	r.code(r.call(http.MethodGet, feed+"?accountIds="+card, nil), 200, "the workspace's feed for card")
+	r.check("card: only the transfer touching it", kinds(decode[feedPage](r)), "TRANSFER")
+	r.code(r.call(http.MethodGet, feed+"?categoryIds="+food, nil), 200, "the workspace's feed for food")
+	r.check("food: only the lunch, never a transfer", kinds(decode[feedPage](r)), "OPERATION")
+	r.code(r.call(http.MethodGet, feed+"?categoryIds=00000000-0000-0000-0000-000000000000", nil), 400,
+		"a category not in this workspace is refused")
+	r.problem("VALIDATION_FAILED")
 
 	r.walk("the workspace's feed", feed)
 	r.walk("cash's feed", cashFeed)
