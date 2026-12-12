@@ -238,7 +238,7 @@ async function rewriteWeekdays(page: Page, rows: [number, number][]) {
   })
 }
 
-test("the most expensive weekday is named, and each weekday's figure read out", async ({
+test("the most and least expensive weekdays are named, and each weekday's figure read out", async ({
   page,
   core,
   ledger,
@@ -256,9 +256,8 @@ test("the most expensive weekday is named, and each weekday's figure read out", 
   await page.goto(`${statisticsOf(ledger)}/habits?period=all`)
 
   const card = weekdaysCard(page)
-  await expect(card).toContainText(
-    'Saturday is your most expensive day: you spend 150% more than on an average day.',
-  )
+  await expect(card).toContainText('Saturday is your most expensive day: 150% more than average.')
+  await expect(card).toContainText('Monday is your least expensive day: 90% less than average.')
   await expect(card.locator('dd')).toHaveText([
     '€1.00',
     '€2.00',
