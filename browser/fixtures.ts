@@ -137,6 +137,19 @@ export async function swipe(
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
 }
 
+// Exactly these accounts through the accounts filter: None, each ticked, then Apply. Every account picked is every
+// account again. A row reads as its name and currency; exact, as "Accounts" is not the user menu's "Account".
+export async function pickAccounts(page: Page, names: string[]): Promise<void> {
+  await page.getByRole('button', { name: 'Accounts', exact: true }).click()
+  const popover = page.getByRole('dialog')
+  await popover.getByRole('button', { name: 'None' }).click()
+  for (const name of names) {
+    await popover.getByRole('checkbox', { name: new RegExp(`^${name} [A-Z]{3}$`) }).check()
+  }
+  await popover.getByRole('button', { name: 'Apply' }).click()
+  await expect(popover).toBeHidden()
+}
+
 // Held past the 500 ms a tile waits for, then lifted
 export async function longPress(page: Page, target: Locator): Promise<void> {
   const box = (await target.boundingBox())!

@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, localDaysAgo, test, type Account, type Core, type Ledger } from './fixtures.ts'
+import { expect, localDaysAgo, pickAccounts, test, type Account, type Core, type Ledger } from './fixtures.ts'
 
 const statisticsOf = (ledger: Ledger) => `/w/${ledger.workspace.id}/statistics`
 const tabs = (page: Page) => page.getByRole('navigation', { name: 'Statistics sections' })
@@ -24,13 +24,6 @@ const account = (core: Core, { workspace }: Ledger, name: string, currency: stri
 
 // Exact: the header's user menu is "Account" while the user loads
 const accountsMenu = (page: Page) => page.getByRole('button', { name: 'Accounts', exact: true })
-
-// The account menu stays open while ticking, so it is closed by hand
-async function tickAccount(page: Page, name: string): Promise<void> {
-  await accountsMenu(page).click()
-  await page.getByRole('menuitemcheckbox', { name, exact: true }).click()
-  await page.keyboard.press('Escape')
-}
 
 test('the page and the old Charts address land on Summary, the filters kept', async ({ page, ledger }) => {
   await page.goto(`${statisticsOf(ledger)}?period=all`)
@@ -84,18 +77,19 @@ test('the account menu picks several accounts, and all of them is every account 
   await account(core, ledger, 'Dollars', 'USD')
   await page.goto(`${statisticsOf(ledger)}/summary`)
 
-  await tickAccount(page, 'Wallet')
+  await pickAccounts(page, ['Wallet'])
   const both = page.waitForResponse((response) => {
     const url = new URL(response.url())
     return url.pathname.endsWith('/statistics/cashflow') && url.searchParams.getAll('accountIds').length === 2
   })
-  await tickAccount(page, 'Savings')
+  await pickAccounts(page, ['Wallet', 'Savings'])
   expect((await both).status()).toBe(200)
-  await expect(accountsMenu(page)).toHaveText('2 accounts')
+  // Contained: the picked accounts' initials come first
+  await expect(accountsMenu(page)).toContainText('2 accounts')
   await expect(page).toHaveURL(new RegExp(`accounts=${ledger.account.id}%2C${savings.id}`))
 
-  await tickAccount(page, 'Dollars')
-  await expect(accountsMenu(page)).toHaveText('All accounts')
+  await pickAccounts(page, ['Wallet', 'Savings', 'Dollars'])
+  await expect(accountsMenu(page)).toContainText('All accounts')
   await expect(page).not.toHaveURL(/accounts=/)
 })
 
@@ -197,8 +191,7 @@ test('the accounts tab shows balances by account, and by currency only for every
   await expect(byCurrency).toContainText(/of the total/)
 
   // Two of the three accounts, still two currencies: Core totals by currency over every account only
-  await tickAccount(page, 'Wallet')
-  await tickAccount(page, 'Dollars')
+  await pickAccounts(page, ['Wallet', 'Dollars'])
   await expect(byAccount).not.toContainText('Savings')
   await expect(byCurrency).toContainText('Balances by currency cover every account')
 })

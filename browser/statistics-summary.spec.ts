@@ -1,5 +1,5 @@
 import type { Page, Response } from '@playwright/test'
-import { expect, localDaysAgo, test, type Account, type Core, type Ledger } from './fixtures.ts'
+import { expect, localDaysAgo, pickAccounts, test, type Account, type Core, type Ledger } from './fixtures.ts'
 
 // History from 700 days back in EUR, and a second currency's account, so the page has two to choose from
 async function seedHistory(page: Page, core: Core, { workspace, account }: Ledger): Promise<Account> {
@@ -240,20 +240,13 @@ test('with one currency held there is nothing to switch', async ({ page, core, l
 // Exact: the header's user menu is "Account" while the user loads
 const accountsMenu = (page: Page) => page.getByRole('button', { name: 'Accounts', exact: true })
 
-// The account menu stays open while ticking, so it is closed by hand
-async function tickAccount(page: Page, name: string): Promise<void> {
-  await accountsMenu(page).click()
-  await page.getByRole('menuitemcheckbox', { name, exact: true }).click()
-  await page.keyboard.press('Escape')
-}
-
 test('picking an account draws its currency and hides the currency menu', async ({ page, core, ledger }) => {
   const dollars = await seedHistory(page, core, ledger)
   await page.goto(chartsOf(ledger))
   await expect(currencyMenu(page)).toBeVisible()
 
   const narrowed = seriesRequest(page, (query) => query.get('accountIds') === dollars.id)
-  await tickAccount(page, 'Dollars')
+  await pickAccounts(page, ['Dollars'])
   expect((await narrowed).status()).toBe(200)
 
   await expect(balanceIn(page, 'USD')).toBeVisible()
@@ -277,7 +270,7 @@ test('the address keeps the chart across a reload', async ({ page, core, ledger 
   await expect(currencyMenu(page)).toHaveText('USD')
   await expect(balanceIn(page, 'USD')).toBeVisible()
 
-  await tickAccount(page, 'Wallet')
+  await pickAccounts(page, ['Wallet'])
   await page.reload()
   await expect(accountsMenu(page)).toHaveText(/Wallet/)
   await expect(balanceIn(page, 'EUR')).toBeVisible()
@@ -323,7 +316,7 @@ test('the income and expenses panel follows the period and the account', async (
   await expect(panel.locator('canvas').first()).toBeVisible()
 
   const narrowed = cashflow((query) => query.get('accountIds') === dollars.id)
-  await tickAccount(page, 'Dollars')
+  await pickAccounts(page, ['Dollars'])
   expect((await narrowed).status()).toBe(200)
   await expect(page.getByRole('heading', { name: 'Income and expenses in USD' })).toBeVisible()
 })
