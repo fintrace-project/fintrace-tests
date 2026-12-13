@@ -144,6 +144,40 @@ test("the cash flow tab shows a month's net, income and expenses", async ({ page
   await expect(months.first()).toHaveText(/€70\.00.*\+€100\.00.*−€30\.00/)
 })
 
+test("one account picked counts its transfers as income and expenses, several accounts don't", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  const savings = await account(core, ledger, 'Savings', 'EUR')
+  await core.post(`/workspaces/${ledger.workspace.id}/transfers`, {
+    occurredAt: await localDaysAgo(page, 0),
+    source: { accountId: ledger.account.id, amount: 30 },
+    target: { accountId: savings.id, amount: 30 },
+  })
+  const year = await page.evaluate(() => String(new Date().getFullYear()))
+  const summary = page.getByRole('group', { name: 'Period summary' })
+  const note = page.getByText('Transfers counted as income and expenses')
+
+  // Savings alone: the transfer into it is its income
+  await page.goto(`${statisticsOf(ledger)}/summary?accounts=${savings.id}`)
+  await expect(summary).toContainText(/Income\s*€30\.00/)
+  await expect(note).toBeVisible()
+  await page.goto(`${statisticsOf(ledger)}/cash-flow?accounts=${savings.id}`)
+  await expect(
+    page
+      .getByRole('list', { name: `Months of ${year}` })
+      .getByRole('listitem')
+      .first(),
+  ).toHaveText(/\+€30\.00/)
+  await expect(note).toBeVisible()
+
+  // Every account: money moved between them is no income
+  await page.goto(`${statisticsOf(ledger)}/summary`)
+  await expect(summary).toContainText(/Income\s*€0\.00/)
+  await expect(note).toHaveCount(0)
+})
+
 test('the accounts tab shows balances by account, and by currency only for every account', async ({
   page,
   core,
