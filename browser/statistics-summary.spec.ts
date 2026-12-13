@@ -1,5 +1,14 @@
 import type { Page, Response } from '@playwright/test'
-import { expect, localDaysAgo, pickAccounts, test, type Account, type Core, type Ledger } from './fixtures.ts'
+import {
+  expect,
+  localDaysAgo,
+  pickAccounts,
+  showTotalsIn,
+  test,
+  type Account,
+  type Core,
+  type Ledger,
+} from './fixtures.ts'
 
 // History from 700 days back in EUR, and a second currency's account, so the page has two to choose from
 async function seedHistory(page: Page, core: Core, { workspace, account }: Ledger): Promise<Account> {
@@ -82,16 +91,10 @@ test('the period switch sets the window and the granularity', async ({ page, cor
 })
 
 const ALL_IN_EUR = 'Balance in EUR (all currencies)'
+const ALL_IN_USD = 'Balance in USD (all currencies)'
+const heading = (page: Page, name: string) => page.getByRole('heading', { name, exact: true })
 
-// The currency menu, beside the account menu and shaped like it: its button names what is drawn
-const currencyMenu = (page: Page) => page.getByRole('button', { name: 'Currency' })
-
-async function pickCurrency(page: Page, name: string): Promise<void> {
-  await currencyMenu(page).click()
-  await page.getByRole('menuitem', { name, exact: true }).click()
-}
-
-test('with several currencies, All currencies is the default, converted into the workspace currency', async ({
+test("with several currencies, every one is converted into the workspace's by default", async ({
   page,
   core,
   ledger,
@@ -99,47 +102,49 @@ test('with several currencies, All currencies is the default, converted into the
   await seedHistory(page, core, ledger)
   await page.goto(chartsOf(ledger))
 
-  await expect(currencyMenu(page)).toHaveText('All currencies')
-  await expect(page.getByRole('heading', { name: ALL_IN_EUR, exact: true })).toBeVisible()
-  await expect(
-    page.getByRole('heading', { name: 'Income and expenses in EUR (all currencies)', exact: true }),
-  ).toBeVisible()
+  await expect(accountsMenu(page)).toContainText('All accounts')
+  await expect(heading(page, ALL_IN_EUR)).toBeVisible()
+  await expect(heading(page, 'Income and expenses in EUR (all currencies)')).toBeVisible()
   await expect(page).not.toHaveURL(/currency=/)
 })
 
-test('one currency at a time, picked from the currency menu', async ({ page, core, ledger }) => {
+test("one currency's own figures come from ticking its accounts alone", async ({ page, core, ledger }) => {
   await seedHistory(page, core, ledger)
   await page.goto(chartsOf(ledger))
 
-  await pickCurrency(page, 'EUR')
-  await expect(currencyMenu(page)).toHaveText('EUR')
-  await expect(page.getByRole('heading', { name: 'Balance in EUR', exact: true })).toBeVisible()
-  await expect(page).toHaveURL(/currency=EUR/)
+  await pickAccounts(page, ['Wallet'])
+  await expect(heading(page, 'Balance in EUR')).toBeVisible()
 
-  await pickCurrency(page, 'USD')
-  await expect(balanceIn(page, 'USD')).toBeVisible()
+  await pickAccounts(page, ['Dollars'])
+  await expect(heading(page, 'Balance in USD')).toBeVisible()
   await expect(balanceIn(page, 'EUR')).toHaveCount(0)
-  await expect(page).toHaveURL(/currency=USD/)
 
-  await pickCurrency(page, 'All currencies')
-  await expect(page.getByRole('heading', { name: ALL_IN_EUR, exact: true })).toBeVisible()
+  await pickAccounts(page, ['Wallet', 'Dollars'])
+  await expect(heading(page, ALL_IN_EUR)).toBeVisible()
 })
 
-test('the address keeps All currencies across a reload, and a link may name it', async ({
+test('several currencies are shown in the one picked, kept in the address', async ({
   page,
   core,
   ledger,
 }) => {
   await seedHistory(page, core, ledger)
-  await page.goto(`${chartsOf(ledger)}?currency=USD`)
-  await pickCurrency(page, 'All currencies')
-  await expect(page).not.toHaveURL(/currency=USD/)
+  const inDollars = seriesRequest(page, (query) => query.get('targetCurrency') === 'USD')
+  await page.goto(chartsOf(ledger))
+
+  await showTotalsIn(page, 'USD')
+  expect((await inDollars).status()).toBe(200)
+  await expect(heading(page, ALL_IN_USD)).toBeVisible()
+  await expect(page).toHaveURL(/currency=USD/)
 
   await page.reload()
-  await expect(currencyMenu(page)).toHaveText('All currencies')
+  await expect(heading(page, ALL_IN_USD)).toBeVisible()
 
-  await page.goto(`${chartsOf(ledger)}?currency=all`)
-  await expect(currencyMenu(page)).toHaveText('All currencies')
+  // The workspace's own is the default, the address left bare; a currency the workspace does not hold is ignored
+  await showTotalsIn(page, 'EUR')
+  await expect(page).not.toHaveURL(/currency=/)
+  await page.goto(`${chartsOf(ledger)}?currency=JPY`)
+  await expect(heading(page, ALL_IN_EUR)).toBeVisible()
 })
 
 type Amounts = { byCurrency: { currency: string; total: number }[] }
@@ -221,36 +226,60 @@ test('with no income in the period, Saved says so', async ({ page, core, ledger 
   await expect(summaryOf(page)).toHaveText([/€0\.00/, /€30\.00/, /€30\.00/, 'No income in this period'])
 })
 
-test('with one currency held there is nothing to switch', async ({ page, core, ledger }) => {
+test('with one currency held there is no currency to show totals in', async ({ page, core, ledger }) => {
   await core.post(`/workspaces/${ledger.workspace.id}/operations`, {
     amount: 10,
     kind: 'INCOME',
     accountId: ledger.account.id,
     occurredAt: await localDaysAgo(page, 10),
   })
-  // The menu waits on the currencies held, so its absence means something only once those have arrived
-  const held = page.waitForResponse((response) => response.url().includes('/statistics/balances/currencies'))
   await page.goto(chartsOf(ledger))
-  expect((await held).status()).toBe(200)
-
   await expect(balanceIn(page, 'EUR')).toBeVisible()
-  await expect(currencyMenu(page)).toHaveCount(0)
+
+  await accountsMenu(page).click()
+  await expect(page.getByRole('dialog').getByRole('checkbox', { name: /^Wallet / })).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Show totals in' })).toHaveCount(0)
 })
 
 // Exact: the header's user menu is "Account" while the user loads
 const accountsMenu = (page: Page) => page.getByRole('button', { name: 'Accounts', exact: true })
 
-test('picking an account draws its currency and hides the currency menu', async ({ page, core, ledger }) => {
+test("a currency's row ticks its accounts together, and nothing applies until Apply", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  const dollars = await seedHistory(page, core, ledger)
+  await core.post<Account>(`/workspaces/${ledger.workspace.id}/accounts`, { name: 'Cash', currency: 'USD' })
+  await page.goto(chartsOf(ledger))
+
+  await accountsMenu(page).click()
+  const popover = page.getByRole('dialog')
+  await popover.getByRole('checkbox', { name: /^All accounts/ }).uncheck()
+  await popover.getByRole('checkbox', { name: /^USD / }).check()
+  await expect(popover.getByRole('checkbox', { name: /^Dollars / })).toBeChecked()
+  await expect(popover.getByRole('checkbox', { name: /^Cash / })).toBeChecked()
+  await popover.getByRole('checkbox', { name: /^Cash / }).uncheck()
+  await expect(popover).toContainText('1 of 2 accounts')
+
+  // Closed without Apply, the draft is dropped
+  await page.keyboard.press('Escape')
+  await expect(page).not.toHaveURL(/accounts=/)
+
+  await pickAccounts(page, ['Dollars'])
+  await expect(page).toHaveURL(new RegExp(`accounts=${dollars.id}$`))
+})
+
+test('picking an account draws its currency', async ({ page, core, ledger }) => {
   const dollars = await seedHistory(page, core, ledger)
   await page.goto(chartsOf(ledger))
-  await expect(currencyMenu(page)).toBeVisible()
 
   const narrowed = seriesRequest(page, (query) => query.get('accountIds') === dollars.id)
   await pickAccounts(page, ['Dollars'])
   expect((await narrowed).status()).toBe(200)
 
   await expect(balanceIn(page, 'USD')).toBeVisible()
-  await expect(currencyMenu(page)).toHaveCount(0)
+  await expect(accountsMenu(page)).toContainText('USD · Dollars')
   await expect(page).toHaveURL(new RegExp(`accounts=${dollars.id}`))
 })
 
@@ -259,7 +288,7 @@ test('the address keeps the chart across a reload', async ({ page, core, ledger 
   await page.goto(chartsOf(ledger))
 
   await periodKind(page).getByRole('button', { name: 'All time' }).click()
-  await pickCurrency(page, 'USD')
+  await showTotalsIn(page, 'USD')
   await expect(page).toHaveURL(/currency=USD/)
 
   await page.reload()
@@ -267,8 +296,7 @@ test('the address keeps the chart across a reload', async ({ page, core, ledger 
     'aria-pressed',
     'true',
   )
-  await expect(currencyMenu(page)).toHaveText('USD')
-  await expect(balanceIn(page, 'USD')).toBeVisible()
+  await expect(heading(page, ALL_IN_USD)).toBeVisible()
 
   await pickAccounts(page, ['Wallet'])
   await page.reload()

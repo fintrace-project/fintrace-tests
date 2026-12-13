@@ -137,15 +137,36 @@ export async function swipe(
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
 }
 
-// Exactly these accounts through the accounts filter: None, each ticked, then Apply. Every account picked is every
-// account again. A row reads as its name and currency; exact, as "Accounts" is not the user menu's "Account".
+// Exactly these accounts through the accounts filter: everything unticked, each ticked, then Apply. Every account
+// picked is every account again. The feed's picker unticks with None, the Statistics one by its All accounts row —
+// ticked first, as half-ticked reads as unticked — with every currency's group opened. A row reads as its name,
+// then its currency or balance. Exact, as "Accounts" is not the user menu's "Account".
 export async function pickAccounts(page: Page, names: string[]): Promise<void> {
   await page.getByRole('button', { name: 'Accounts', exact: true }).click()
   const popover = page.getByRole('dialog')
-  await popover.getByRole('button', { name: 'None' }).click()
-  for (const name of names) {
-    await popover.getByRole('checkbox', { name: new RegExp(`^${name} [A-Z]{3}$`) }).check()
+  // Open first: isVisible does not wait
+  await expect(popover).toBeVisible()
+  const none = popover.getByRole('button', { name: 'None' })
+  if (await none.isVisible()) await none.click()
+  else {
+    const all = popover.getByRole('checkbox', { name: /^All accounts/ })
+    await all.check()
+    await all.uncheck()
+    const collapsed = popover.getByRole('button', { name: / accounts$/, expanded: false })
+    while ((await collapsed.count()) > 0) await collapsed.first().click()
   }
+  for (const name of names) {
+    await popover.getByRole('checkbox', { name: new RegExp(`^${name} `) }).check()
+  }
+  await popover.getByRole('button', { name: 'Apply' }).click()
+  await expect(popover).toBeHidden()
+}
+
+// The currency several are shown in, through the Statistics picker's Show totals in
+export async function showTotalsIn(page: Page, currency: string): Promise<void> {
+  await page.getByRole('button', { name: 'Accounts', exact: true }).click()
+  const popover = page.getByRole('dialog')
+  await popover.getByRole('group', { name: 'Show totals in' }).getByRole('button', { name: currency }).click()
   await popover.getByRole('button', { name: 'Apply' }).click()
   await expect(popover).toBeHidden()
 }

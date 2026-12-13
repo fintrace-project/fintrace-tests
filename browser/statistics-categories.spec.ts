@@ -1,5 +1,13 @@
 import type { Page } from '@playwright/test'
-import { expect, localDaysAgo, test, type Category, type Core, type Ledger } from './fixtures.ts'
+import {
+  expect,
+  localDaysAgo,
+  pickAccounts,
+  test,
+  type Category,
+  type Core,
+  type Ledger,
+} from './fixtures.ts'
 
 async function category(core: Core, { workspace }: Ledger, name: string, parentId: string) {
   return core.post<Category>(`/workspaces/${workspace.id}/categories`, { name, parentId })
@@ -159,7 +167,7 @@ async function rewriteExpenseTotals(page: Page, rewrite: (row: Total) => void) {
 const expenseRows = (page: Page) =>
   branch(page, 'Expenses').getByRole('list', { name: 'Expenses by category' }).getByRole('listitem')
 
-test('All currencies converts into the workspace currency, and one currency picked shows its own', async ({
+test("several currencies convert into the workspace's, and one currency's accounts alone show its own", async ({
   page,
   core,
   ledger,
@@ -182,10 +190,8 @@ test('All currencies converts into the workspace currency, and one currency pick
       url.pathname.endsWith('/statistics/categories/totals') && url.searchParams.get('currency') === 'USD'
     )
   })
-  await page.getByRole('button', { name: 'Currency' }).click()
-  await page.getByRole('menuitem', { name: 'USD', exact: true }).click()
+  await pickAccounts(page, ['Dollars'])
   expect((await own).status()).toBe(200)
-  await expect(page).toHaveURL(/currency=USD/)
   await expect(expenseRows(page)).toHaveCount(1)
   await expect(expenseRows(page)).toHaveText(/Diner.*US\$5\.00/)
   await expect(expenses).not.toContainText('Converted to')
