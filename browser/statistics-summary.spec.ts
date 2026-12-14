@@ -161,7 +161,8 @@ async function narrowOneBucket(page: Page) {
       const bucket = body.buckets.findLast((each: Record<string, Amounts>) =>
         [each.balance, each.income, each.expense].some(holdsDollars),
       )
-      for (const figure of [bucket.balance, bucket.income, bucket.expense, bucket.net]) {
+      // A year with no dollars, such as the balance by year's card asks for, passes unchanged
+      for (const figure of bucket ? [bucket.balance, bucket.income, bucket.expense, bucket.net] : []) {
         if (figure?.converted) figure.converted.coveredCurrencies = ['EUR']
       }
       await route.fulfill({ response, json: body })
@@ -176,7 +177,8 @@ test('a partly covered period is marked under each chart', async ({ page, core, 
   await page.goto(`${chartsOf(ledger)}?period=all`)
 
   await expect(page.getByRole('heading', { name: ALL_IN_EUR, exact: true })).toBeVisible()
-  await expect(page.getByText('Partly converted: USD not included in some periods')).toHaveCount(2)
+  // The balance by year, the balance line and the cashflow bars
+  await expect(page.getByText('Partly converted: USD not included in some periods')).toHaveCount(3)
 })
 
 test('a fully covered period carries no note', async ({ page, core, ledger }) => {
