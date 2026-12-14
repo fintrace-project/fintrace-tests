@@ -1,4 +1,5 @@
-import { expect, NEGATIVE, test, type Account, type Page, type Workspace } from './fixtures.ts'
+import type { Page } from '@playwright/test'
+import { expect, NEGATIVE, test, type Account, type Workspace } from './fixtures.ts'
 
 // By its markup: while the + opens the form, the modal hides the bar from role queries. The sidebar's nav, hidden
 // on a phone, carries the same name.
@@ -68,7 +69,11 @@ test("on an account's page the + starts the form on that account", async ({ page
   await expect(page.getByText(/^Balance /)).toHaveText(NEGATIVE('9.00'))
 })
 
-test('an archived workspace has no +, its four tabs spread across the bar', async ({ page, core, ledger }) => {
+test('an archived workspace has no +, its four tabs spread across the bar', async ({
+  page,
+  core,
+  ledger,
+}) => {
   const { workspace } = ledger
   const current = await core.get<Workspace>(`/workspaces/${workspace.id}`)
   await core.post(`/workspaces/${workspace.id}/archive?version=${current.version}`, undefined)
