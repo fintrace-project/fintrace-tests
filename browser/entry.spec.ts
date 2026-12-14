@@ -1,7 +1,7 @@
 import { expect, test, type Workspace } from './fixtures.ts'
 
 // Entry is the app's own address, where sign-in returns: on a phone it opens the Operations page of the
-// workspace last opened, its form ready
+// workspace last opened, the tab bar's + one tap from the form
 test('entry on a phone lands on the Operations page of the workspace last opened', async ({
   page,
   ledger,
@@ -11,9 +11,10 @@ test('entry on a phone lands on the Operations page of the workspace last opened
 
   await page.goto('/')
   await expect(page).toHaveURL(new RegExp(`/w/${ledger.workspace.id}/operations$`))
-  await expect(page.getByLabel('Amount')).toBeVisible()
+  await expect(page.getByRole('region', { name: 'History' })).toBeVisible()
   const tabs = page.getByRole('navigation', { name: 'Workspace sections' })
   await expect(tabs.getByRole('link', { name: 'Operations' })).toHaveAttribute('aria-current', 'page')
+  await expect(tabs.getByRole('button', { name: 'Add operation' })).toBeVisible()
 })
 
 test('entry with no workspace opened lands on the list', async ({ page }) => {

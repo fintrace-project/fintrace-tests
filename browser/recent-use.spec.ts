@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import {
   expect,
   localDaysAgo,
@@ -13,8 +13,8 @@ import {
 // sorting by the last write passes
 
 // A tile's name is its badge, if any, then its name and, for an account, its balance; the pill's starts "Account"
-const tiles = (page: Page, names: string[]) =>
-  page.getByRole('button', { name: new RegExp(`^(\\d+ subcategor\\w+ )?(${names.join('|')})\\b`) })
+const tiles = (scope: Page | Locator, names: string[]) =>
+  scope.getByRole('button', { name: new RegExp(`^(\\d+ subcategor\\w+ )?(${names.join('|')})\\b`) })
 
 test('the pickers put the account and the top-level category used last first', async ({
   page,
@@ -42,13 +42,15 @@ test('the pickers put the account and the top-level category used last first', a
     occurredAt: await localDaysAgo(page, 0),
   })
 
-  await page.goto(`/w/${workspace.id}/operations`)
+  await page.goto(`/w/${workspace.id}`)
+  await page.getByRole('button', { name: 'Add operation' }).click()
+  const form = page.getByRole('dialog')
   // A new operation starts on the account used last
-  const pill = page.getByRole('button', { expanded: false, name: /Alpha/ })
+  const pill = form.getByRole('button', { expanded: false, name: /Alpha/ })
   await expect(pill).toBeVisible()
 
   // Food ranks by Groceries, used last; the others by their creation, Others seeded first of all
-  await expect(tiles(page, ['Food', 'Bills', 'Travel', 'Others'])).toHaveText([
+  await expect(tiles(form, ['Food', 'Bills', 'Travel', 'Others'])).toHaveText([
     /Food/,
     /Travel/,
     /Bills/,
@@ -56,7 +58,7 @@ test('the pickers put the account and the top-level category used last first', a
   ])
 
   await pill.click()
-  await expect(tiles(page, ['Wallet', 'Alpha', 'Zulu'])).toHaveText([/Alpha/, /Zulu/, /Wallet/])
+  await expect(tiles(form, ['Wallet', 'Alpha', 'Zulu'])).toHaveText([/Alpha/, /Zulu/, /Wallet/])
 })
 
 async function createWorkspace(core: Core, name: string): Promise<Workspace> {

@@ -1,7 +1,7 @@
 import { expect, test, type Category, type Workspace } from './fixtures.ts'
 
-// The phone's Operations page: the add form on the page, the workspace's feed under it, the tab bar beneath both
-test('an operation added on the Operations page clears the form and leads the feed', async ({
+// The phone's Operations page: the workspace's feed, the tab bar's + adding to it
+test("an operation added by the tab bar's + on the Operations page leads the feed", async ({
   page,
   core,
   ledger,
@@ -14,15 +14,16 @@ test('an operation added on the Operations page clears the form and leads the fe
   const comment = `added here ${Date.now()}`
 
   await page.goto(`/w/${workspace.id}/operations`)
-  await expect(page.getByRole('dialog')).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Close' })).toHaveCount(0)
-  await page.getByLabel('Amount').fill('7')
-  await page.getByRole('button', { name: groceries.name }).click()
-  await page.getByLabel('Comment (optional)').fill(comment)
-  await page.getByRole('button', { name: 'Add expense' }).click()
+  // No form on the page itself
+  await expect(page.getByLabel('Amount')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Add operation' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Amount').fill('7')
+  await dialog.getByRole('button', { name: groceries.name }).click()
+  await dialog.getByLabel('Comment (optional)').fill(comment)
+  await dialog.getByRole('button', { name: 'Add expense' }).click()
 
-  await expect(page.getByLabel('Amount')).toHaveValue('')
-  await expect(page.getByLabel('Comment (optional)')).toHaveValue('')
+  await expect(dialog).toBeHidden()
   await expect(page.getByRole('region', { name: 'History' })).toContainText(comment)
   await expect(page).toHaveURL(new RegExp(`/w/${workspace.id}/operations$`))
 })
@@ -34,7 +35,7 @@ test('the tab bar holds Operations on a phone', async ({ page, ledger }) => {
   await expect(tabs.nth(2)).toHaveAttribute('aria-current', 'page')
 })
 
-test('an archived workspace shows its feed on the Operations page, with no form', async ({
+test('an archived workspace shows its feed on the Operations page, with no way to add', async ({
   page,
   core,
   ledger,
@@ -46,5 +47,5 @@ test('an archived workspace shows its feed on the Operations page, with no form'
   await page.goto(`/w/${workspace.id}/operations`)
   await expect(page.getByText('This workspace is archived.')).toBeVisible()
   await expect(page.getByRole('region', { name: 'History' })).toBeVisible()
-  await expect(page.getByLabel('Amount')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Add operation' })).toHaveCount(0)
 })

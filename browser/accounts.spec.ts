@@ -22,7 +22,13 @@ test('an account is renamed, archived and restored, taking no entries while arch
 
   await page.goto(`/w/${workspace.id}/accounts/${account.id}`)
   await expect(page.getByRole('heading', { level: 1, name: 'Purse' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Add operation' })).toHaveCount(0)
+  // The tab bar's + still opens the form, which never offers an archived account: here none is left open
+  await page.getByRole('button', { name: 'Add operation' }).click()
+  const form = page.getByRole('dialog')
+  await expect(form.getByText('this workspace has none open')).toBeVisible()
+  await expect(form.getByLabel('Amount')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(form).toBeHidden()
 
   await page.goto(`/w/${workspace.id}/accounts`)
   await page.getByRole('button', { name: 'Restore' }).click()

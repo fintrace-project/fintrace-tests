@@ -108,8 +108,7 @@ test('a category ticks with its subcategories, and a part of it sends only the p
   await core.post<Category>(`${base}/categories`, { name: 'Fuel', parentId: transport.id })
   const salary = await core.post<Category>(`${base}/categories`, { name: 'Salary', parentId: incomeRoot.id })
   await page.goto(`/w/${workspace.id}/operations`)
-  // The form takes the focus once loaded, which would close a popover opened before
-  await expect(page.getByRole('textbox', { name: 'Amount' })).toBeFocused()
+  await expect(history(page)).toContainText('No operations yet.')
 
   await categoriesMenu(page).click()
   const popover = page.getByRole('dialog')

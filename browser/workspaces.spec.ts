@@ -35,11 +35,12 @@ test('a workspace goes from new through archived to deleted, its first account c
     await expect(archived).toBeVisible()
     await page.goto(`/w/${id}/operations`)
     await expect(archived).toBeVisible()
-    await expect(page.getByLabel('Amount')).toHaveCount(0)
+    const add = page.getByRole('button', { name: 'Add operation' })
+    await expect(add).toHaveCount(0)
 
     await page.getByRole('button', { name: 'Unarchive' }).click()
     await expect(archived).toBeHidden()
-    await expect(page.getByLabel('Amount')).toBeVisible()
+    await expect(add).toBeVisible()
 
     const renamed = `${name} b`
     await page.goto(`/w/${id}/settings`)
