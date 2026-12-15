@@ -82,3 +82,35 @@ test('an archived workspace has no +, its four tabs spread across the bar', asyn
   await expect(tabBar(page).getByRole('link')).toHaveCount(4)
   await expect(tabBar(page).getByRole('button', { name: 'Add operation' })).toHaveCount(0)
 })
+
+test('with no account the form sends to the accounts, closing itself, from any page', async ({
+  page,
+  core,
+}) => {
+  const workspace = await core.post<Workspace>('/workspaces', {
+    workspaceName: `Browser flow ${Date.now()}`,
+    defaultCurrency: 'EUR',
+  })
+  try {
+    const dialog = page.getByRole('dialog')
+    for (const start of [`/w/${workspace.id}`, `/w/${workspace.id}/accounts`]) {
+      await page.goto(start)
+      await tabBar(page).getByRole('button', { name: 'Add operation' }).click()
+      await dialog.getByRole('link', { name: 'Go to accounts' }).click()
+      await expect(dialog).toBeHidden()
+      await expect(page).toHaveURL(new RegExp(`/w/${workspace.id}/accounts$`))
+    }
+  } finally {
+    await core.deleteWorkspaceIfThere(workspace.id)
+  }
+})
+
+test('with one account the transfer form sends to the accounts, closing itself', async ({ page, ledger }) => {
+  await page.goto(`/w/${ledger.workspace.id}`)
+  await tabBar(page).getByRole('button', { name: 'Add operation' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.locator('label', { hasText: 'Transfer' }).click()
+  await dialog.getByRole('link', { name: 'Go to accounts' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page).toHaveURL(new RegExp(`/w/${ledger.workspace.id}/accounts$`))
+})
