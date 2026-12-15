@@ -170,9 +170,50 @@ test('each row announces its share of the converted total, a negative one signed
   await expect(rows.nth(1)).toContainText('−30% of the total')
   // The share is on every row in sight too, not only the bar's length, with nothing to hover
   await expect(rows.nth(0).getByText('130%', { exact: true })).toBeVisible()
-  await expect(rows.nth(1).getByText('−30%', { exact: true })).toBeVisible()
+  await expect(rows.nth(1).getByText('1 € = 1.08 · −30%', { exact: true })).toBeVisible()
   await expect(rows.nth(1)).toContainText('≈ −€23.07')
-  await expect(rows.nth(1)).toContainText('1 € = 1.08')
+})
+
+test('on a narrow phone a seven-digit amount keeps its width beside its code, and a sliver of a share reads <1%', async ({
+  page,
+  ledger,
+}) => {
+  await page.setViewportSize({ width: 360, height: 780 })
+  await fixTotals(page, {
+    byCurrency: [
+      { currency: 'EUR', total: 12400 },
+      { currency: 'RUB', total: 1000000 },
+      { currency: 'GEL', total: 150 },
+    ],
+    converted: {
+      currency: 'EUR',
+      total: 23594.15,
+      coveredCurrencies: ['EUR', 'RUB', 'GEL'],
+      ratesAsOf: '2026-12-01',
+      byCurrency: [
+        { currency: 'EUR', rate: 1, total: 12400, share: 0.5256 },
+        { currency: 'RUB', rate: 0.011143, total: 11143.3, share: 0.4723 },
+        { currency: 'GEL', rate: 0.338983, total: 50.85, share: 0.0021 },
+      ],
+    },
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+  const rows = page.getByRole('region', { name: 'Total balance' }).getByRole('button')
+
+  const rub = rows.nth(1)
+  const amount = rub.getByText(/^RUB\s1,000,000\.00$/)
+  // The line in sight; a screen reader's sentence repeats the rate alone
+  const detail = rub.getByText(/^1 € = 89\.74 · /)
+  await expect(amount).toBeVisible()
+  const amountBox = (await amount.boundingBox())!
+  const detailBox = (await detail.boundingBox())!
+  const rowBox = (await rub.boundingBox())!
+  // Side by side, never over each other, and the amount whole inside its row
+  expect(detailBox.x + detailBox.width).toBeLessThanOrEqual(amountBox.x)
+  expect(amountBox.x + amountBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width)
+
+  await expect(rows.nth(2).getByText('1 € = 2.95 · <1%', { exact: true })).toBeVisible()
+  await expect(rows.nth(2)).toContainText('<1% of the total')
 })
 
 test('the rows are ordered by their share, largest first, a currency without a rate last', async ({
