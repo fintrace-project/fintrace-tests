@@ -13,11 +13,13 @@ export interface Account {
 export interface Category {
   id: string
   name: string
+  parentId?: string | null
   systemCode?: string | null
 }
 export interface OperationItem {
   type: 'OPERATION'
   id: string
+  categoryId?: string
   comment?: string | null
   occurredAt: string
 }
