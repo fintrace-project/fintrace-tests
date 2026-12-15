@@ -60,12 +60,21 @@ test('a bar per year with its change and end, a year picked fills the card', asy
   await expect(card.getByText('Income', { exact: true })).toBeVisible()
 })
 
-test('all time shows the last full year', async ({ page, core, ledger }) => {
+test('all time picks no bar, and the card covers the whole history', async ({ page, core, ledger }) => {
   await seedHistory(page, core, ledger)
-  const { current } = await yearsSpanned(page)
+  const { first, current } = await yearsSpanned(page)
 
   await page.goto(`${summaryOf(ledger)}?period=all`)
-  await expect(page.getByRole('region', { name: `${current - 1} · full year` })).toBeVisible()
+  await expect(yearButtons(page)).toHaveCount(current - first + 1)
+  for (const button of await yearButtons(page).all()) {
+    await expect(button).toHaveAttribute('aria-pressed', 'false')
+  }
+  const card = page.getByRole('region', { name: `All time · since ${first}` })
+  await expect(card).toBeVisible()
+  await expect(card.getByText('Start', { exact: true })).toBeVisible()
+  await expect(card.getByText('End', { exact: true })).toBeVisible()
+  await expect(card.getByText('Income', { exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: `${current - 1} · full year` })).toHaveCount(0)
 })
 
 test("one account picked counts its transfers in the card's year", async ({ page, core, ledger }) => {
