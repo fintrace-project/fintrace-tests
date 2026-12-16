@@ -1,0 +1,200 @@
+import {
+  expect,
+  longPress,
+  test,
+  type Account,
+  type Category,
+  type Core,
+  type Workspace,
+} from './fixtures.ts'
+import type { Locator, Page } from '@playwright/test'
+
+// A new workspace's Start empty path (4.33b): the default tree adjusted on the Categories page's tiles, the
+// first accounts drafted, nothing sent until Create
+
+type Named = Workspace & { name: string }
+type Iconed = Category & { kind: string; icon?: string | null }
+
+// Anchored, so "Actions for Food" is not the tile; a parent's badge is read before its name
+const tile = (within: Locator, name: string) =>
+  within.getByRole('button', { name: new RegExp(`^(\\d+ subcategor\\w+ )?${name}$`) })
+
+async function chooseFromMenu(page: Page, target: Locator, item: string) {
+  await longPress(page, target)
+  await page.getByRole('menuitem', { name: item }).click()
+}
+
+async function startEmpty(page: Page, name: string) {
+  await page.goto('/workspaces/new')
+  await page.getByLabel('Name', { exact: true }).fill(name)
+  await page.getByRole('button', { name: 'Next' }).click()
+}
+
+async function draftAccount(page: Page, name: string, balance?: string) {
+  await page.getByRole('button', { name: 'Add account' }).click()
+  await page.getByLabel('Name', { exact: true }).fill(name)
+  if (balance !== undefined) {
+    await page.getByLabel('Balance today (optional)').fill(balance)
+  }
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+}
+
+// A workspace made through the UI may exist before its page does, as when a send fails halfway
+async function deleteWorkspaceNamed(core: Core, name: string) {
+  const { items } = await core.get<{ items: Named[] }>('/workspaces')
+  for (const workspace of items.filter((each) => each.name === name)) {
+    await core.deleteWorkspaceIfThere(workspace.id)
+  }
+}
+
+const idFromUrl = (page: Page) => new URL(page.url()).pathname.split('/').pop()!
+
+const categoriesOf = async (core: Core, id: string) =>
+  (await core.get<{ items: Iconed[] }>(`/workspaces/${id}/categories`)).items
+
+test('Start empty sends an adjusted tree and two accounts, and activates the workspace', async ({
+  page,
+  core,
+}) => {
+  const name = `Browser flow ${Date.now()}`
+  try {
+    await startEmpty(page, name)
+    const expense = page.getByRole('region', { name: 'Expense' })
+    const dialog = page.getByRole('dialog')
+
+    await tile(expense, 'Food').click()
+    await chooseFromMenu(page, tile(expense, 'Cafes'), 'Rename')
+    await dialog.getByLabel('Name').fill('Coffee')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
+
+    await tile(expense, 'Transport').click()
+    await chooseFromMenu(page, tile(expense, 'Taxi'), 'Remove')
+    await expect(tile(expense, 'Taxi')).toHaveCount(0)
+
+    await tile(expense, 'Home').click()
+    await expense.getByRole('button', { name: 'New subcategory' }).click()
+    await dialog.getByLabel('Name').fill('Garden')
+    await dialog.getByRole('button', { name: 'Add' }).click()
+    await expect(dialog).toBeHidden()
+
+    // A sibling's name is refused, case and spaces aside, and the dialog stays open
+    await expense.getByRole('button', { name: 'New subcategory' }).click()
+    await dialog.getByLabel('Name').fill(' garden ')
+    await dialog.getByRole('button', { name: 'Add' }).click()
+    await expect(dialog.getByText('A category here already has this name')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(tile(expense, 'Garden')).toHaveCount(1)
+
+    // Two levels only: opened, a subcategory adds no group of its own, so Home's is the one add tile
+    await tile(expense, 'Garden').click()
+    await expect(tile(expense, 'Garden')).toHaveAttribute('aria-pressed', 'true')
+    await expect(expense.getByRole('button', { name: 'New subcategory' })).toHaveCount(1)
+
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByRole('region', { name: 'Income' })).toBeVisible()
+    await page.getByRole('button', { name: 'Next' }).click()
+
+    await draftAccount(page, 'Card', '100')
+    await draftAccount(page, 'Cash')
+    await page.getByRole('button', { name: 'Create workspace' }).click()
+    await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/)
+    const id = idFromUrl(page)
+
+    const categories = await categoriesOf(core, id)
+    const named = (each: string) => categories.find((category) => category.name === each)
+    expect(named('Coffee')?.parentId).toBe(named('Food')?.id)
+    expect(named('Garden')?.parentId).toBe(named('Home')?.id)
+    expect(named('Cafes')).toBeUndefined()
+    expect(named('Taxi')).toBeUndefined()
+    expect(named('Groceries')?.icon).toBe('icon.food.groceries')
+    expect(named('Garden')?.icon ?? null).toBeNull()
+
+    const accounts = await core.get<{ items: Account[] }>(`/workspaces/${id}/accounts`)
+    expect(accounts.items.map((account) => account.name).sort()).toEqual(['Card', 'Cash'])
+    expect((await core.get<Workspace>(`/workspaces/${id}`)).status).toBe('ACTIVE')
+  } finally {
+    await deleteWorkspaceNamed(core, name)
+  }
+})
+
+test('skipping Income sends only the expense tree', async ({ page, core }) => {
+  const name = `Browser flow ${Date.now()}`
+  try {
+    await startEmpty(page, name)
+    await page.getByRole('button', { name: 'Next' }).click()
+    await page.getByRole('button', { name: 'Skip' }).click()
+    await page.getByRole('button', { name: 'Create workspace' }).click()
+    await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/)
+
+    const categories = await categoriesOf(core, idFromUrl(page))
+    // The income branch holds only what Core seeds: its root and Others
+    const income = categories.filter((category) => category.kind === 'INCOME')
+    expect(income.every((category) => category.systemCode)).toBe(true)
+    expect(income).toHaveLength(2)
+    expect(categories.some((category) => category.name === 'Groceries')).toBe(true)
+  } finally {
+    await deleteWorkspaceNamed(core, name)
+  }
+})
+
+test('skipping all three steps creates only the workspace, still open to import', async ({ page, core }) => {
+  const name = `Browser flow ${Date.now()}`
+  try {
+    await startEmpty(page, name)
+    for (let step = 0; step < 3; step++) {
+      await page.getByRole('button', { name: 'Skip' }).click()
+    }
+    await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/)
+
+    expect((await core.get<Workspace>(`/workspaces/${idFromUrl(page)}`)).status).toBe('NEW')
+    await expect(page.getByText('Anything you add yourself closes import for good.')).toBeVisible()
+  } finally {
+    await deleteWorkspaceNamed(core, name)
+  }
+})
+
+test('a failed category is listed, and a retry creates the rest', async ({ page, core }) => {
+  const name = `Browser flow ${Date.now()}`
+  try {
+    // Core refuses Fuel once; every other request goes through
+    let refused = false
+    await page.route('**/api/v1/workspaces/*/categories', async (route) => {
+      const request = route.request()
+      if (!refused && request.method() === 'POST' && request.postDataJSON()?.name === 'Fuel') {
+        refused = true
+        await route.fulfill({ status: 500, contentType: 'text/plain', body: 'Internal Server Error' })
+      } else {
+        await route.continue()
+      }
+    })
+
+    await startEmpty(page, name)
+    await page.getByRole('button', { name: 'Next' }).click()
+    await page.getByRole('button', { name: 'Next' }).click()
+    await draftAccount(page, 'Card')
+    await page.getByRole('button', { name: 'Create workspace' }).click()
+
+    const failed = page
+      .getByRole('alert')
+      .filter({ hasText: 'The workspace was created, but not everything in it' })
+    await expect(failed).toContainText('Not created: Fuel, Card')
+    await expect(page).toHaveURL(/\/workspaces\/new$/)
+
+    await page.unroute('**/api/v1/workspaces/*/categories')
+    await page.getByRole('button', { name: 'Retry' }).click()
+    await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/)
+
+    const categories = await categoriesOf(core, idFromUrl(page))
+    const named = (each: string) => categories.filter((category) => category.name === each)
+    expect(named('Fuel')).toHaveLength(1)
+    expect(named('Fuel')[0]?.parentId).toBe(named('Transport')[0]?.id)
+    // Sent once each: the retry sent only what the first attempt had not
+    expect(named('Groceries')).toHaveLength(1)
+    const accounts = await core.get<{ items: Account[] }>(`/workspaces/${idFromUrl(page)}/accounts`)
+    expect(accounts.items.map((account) => account.name)).toEqual(['Card'])
+  } finally {
+    await deleteWorkspaceNamed(core, name)
+  }
+})

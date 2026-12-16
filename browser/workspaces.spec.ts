@@ -7,7 +7,11 @@ test('a workspace goes from new through archived to deleted, its first account c
   const name = `Browser flow ${Date.now()}`
   await page.goto('/workspaces/new')
   await page.getByLabel('Name', { exact: true }).fill(name)
-  await page.getByRole('button', { name: 'Create workspace' }).click()
+  await page.getByRole('button', { name: 'Next' }).click()
+  // Expense, Income and Accounts all skipped, so only the workspace is created and it stays NEW
+  for (let step = 0; step < 3; step++) {
+    await page.getByRole('button', { name: 'Skip' }).click()
+  }
   await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/)
   const id = new URL(page.url()).pathname.split('/').pop()!
 
