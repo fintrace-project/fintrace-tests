@@ -21,7 +21,7 @@ async function operations(core: Core, workspace: Workspace): Promise<OperationIt
   return feed.items.filter((item) => item.type === 'OPERATION')
 }
 
-test('a category added from the form is picked, and saved with the operation', async ({
+test('a category added from the form with an icon is picked, and saved with the operation', async ({
   page,
   core,
   ledger,
@@ -34,6 +34,12 @@ test('a category added from the form is picked, and saved with the operation', a
   await dialog.getByRole('button', { name: 'New category' }).click()
   const create = page.getByRole('dialog', { name: 'New category' })
   await create.getByLabel('Name').fill('Pets')
+  await create.getByRole('button', { name: 'Choose an icon' }).click()
+  // The picker takes the dialog's place, titled by the typed name
+  const picker = page.getByRole('dialog', { name: 'Pets' })
+  await picker.getByLabel('Search icons').fill('pets')
+  await picker.getByRole('button', { name: 'Pets', exact: true }).click()
+  await picker.getByRole('button', { name: 'Save' }).click()
   await create.getByRole('button', { name: 'Add', exact: true }).click()
   await expect(create).toBeHidden()
 
@@ -44,6 +50,7 @@ test('a category added from the form is picked, and saved with the operation', a
   await expect(dialog).toBeHidden()
   const pets = await categoryNamed(core, workspace, 'Pets')
   expect(pets.parentId).toBe(ledger.expenseRoot.id)
+  expect(pets.icon).toBe('icon.family.pets')
   expect((await operations(core, workspace)).map((item) => item.categoryId)).toEqual([pets.id])
 })
 

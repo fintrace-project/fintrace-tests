@@ -13,7 +13,7 @@ import type { Locator, Page } from '@playwright/test'
 // first accounts drafted, nothing sent until Create
 
 type Named = Workspace & { name: string }
-type Iconed = Category & { kind: string; icon?: string | null }
+type Iconed = Category & { kind: string }
 
 // Anchored, so "Actions for Food" is not the tile; a parent's badge is read before its name
 const tile = (within: Locator, name: string) =>
@@ -63,7 +63,7 @@ test('Start empty sends an adjusted tree and two accounts, and activates the wor
     const dialog = page.getByRole('dialog')
 
     await tile(expense, 'Food').click()
-    await chooseFromMenu(page, tile(expense, 'Cafes'), 'Rename')
+    await chooseFromMenu(page, tile(expense, 'Cafes'), 'Edit')
     await dialog.getByLabel('Name').fill('Coffee')
     await dialog.getByRole('button', { name: 'Save' }).click()
     await expect(dialog).toBeHidden()
@@ -75,6 +75,10 @@ test('Start empty sends an adjusted tree and two accounts, and activates the wor
     await tile(expense, 'Home').click()
     await expense.getByRole('button', { name: 'New subcategory' }).click()
     await dialog.getByLabel('Name').fill('Garden')
+    await dialog.getByRole('button', { name: 'Choose an icon' }).click()
+    await dialog.getByLabel('Search icons').fill('garden')
+    await dialog.getByRole('button', { name: 'Garden', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
     await dialog.getByRole('button', { name: 'Add' }).click()
     await expect(dialog).toBeHidden()
 
@@ -109,7 +113,7 @@ test('Start empty sends an adjusted tree and two accounts, and activates the wor
     expect(named('Cafes')).toBeUndefined()
     expect(named('Taxi')).toBeUndefined()
     expect(named('Groceries')?.icon).toBe('icon.food.groceries')
-    expect(named('Garden')?.icon ?? null).toBeNull()
+    expect(named('Garden')?.icon).toBe('icon.home.garden')
 
     const accounts = await core.get<{ items: Account[] }>(`/workspaces/${id}/accounts`)
     expect(accounts.items.map((account) => account.name).sort()).toEqual(['Card', 'Cash'])

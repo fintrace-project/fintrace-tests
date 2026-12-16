@@ -15,6 +15,7 @@ export interface Category {
   name: string
   parentId?: string | null
   systemCode?: string | null
+  icon?: string | null
 }
 export interface OperationItem {
   type: 'OPERATION'

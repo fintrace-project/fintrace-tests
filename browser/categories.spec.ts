@@ -16,6 +16,11 @@ async function chooseFromMenu(page: Page, target: Locator, item: string) {
   await page.getByRole('menuitem', { name: item }).click()
 }
 
+async function categoryNamed({ workspace }: Ledger, core: Core, name: string): Promise<Category> {
+  const categories = await core.get<{ items: Category[] }>(`/workspaces/${workspace.id}/categories`)
+  return categories.items.find((category) => category.name === name)!
+}
+
 test('a category and a subcategory are added and renamed', async ({ page, ledger }) => {
   await openPage(page, ledger)
   const dialog = page.getByRole('dialog')
@@ -40,12 +45,59 @@ test('a category and a subcategory are added and renamed', async ({ page, ledger
   await expect(dialog).toBeHidden()
   await expect(expenses(page).getByRole('button', { name: '1 subcategory Food' })).toBeVisible()
 
-  await chooseFromMenu(page, tile(expenses(page), 'Cafes'), 'Rename')
+  await chooseFromMenu(page, tile(expenses(page), 'Cafes'), 'Edit')
   await dialog.getByLabel('Name').fill('Coffee')
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toBeHidden()
   await expect(tile(expenses(page), 'Coffee')).toBeVisible()
   await expect(tile(expenses(page), 'Cafes')).toHaveCount(0)
+})
+
+test("a category's icon is found by search, changed through a chip and cleared", async ({
+  page,
+  core,
+  ledger,
+}) => {
+  await openPage(page, ledger)
+  const dialog = page.getByRole('dialog')
+  const save = dialog.getByRole('button', { name: 'Save' })
+  const icon = (label: string) => dialog.getByRole('button', { name: label, exact: true })
+
+  await expenses(page).getByRole('button', { name: 'New category' }).click()
+  await dialog.getByLabel('Name').fill('Rides')
+  await dialog.getByRole('button', { name: 'Choose an icon' }).click()
+  await dialog.getByLabel('Search icons').fill('taxi')
+  await icon('Taxi').click()
+  await expect(dialog.getByText('Icon: Taxi')).toBeVisible()
+  await save.click()
+  // Back on the form, the typed name kept through the picker
+  await expect(dialog.getByLabel('Name')).toHaveValue('Rides')
+  await dialog.getByRole('button', { name: 'Add' }).click()
+  await expect(dialog).toBeHidden()
+  expect((await categoryNamed(ledger, core, 'Rides')).icon).toBe('icon.transport.taxi')
+
+  await chooseFromMenu(page, tile(expenses(page), 'Rides'), 'Edit')
+  await dialog.getByRole('button', { name: 'Choose an icon' }).click()
+  await expect(icon('Taxi')).toHaveAttribute('aria-pressed', 'true')
+  await dialog.getByRole('group', { name: 'Icon groups' }).getByRole('button', { name: 'Food' }).click()
+  await expect(icon('Taxi')).toHaveCount(0)
+  await icon('Cafe').click()
+  // The picker's Save, then the form's
+  await save.click()
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect((await categoryNamed(ledger, core, 'Rides')).icon).toBe('icon.food.cafe')
+
+  await chooseFromMenu(page, tile(expenses(page), 'Rides'), 'Edit')
+  await dialog.getByRole('button', { name: 'Choose an icon' }).click()
+  await dialog.getByLabel('Search icons').fill('zzz')
+  await expect(dialog.getByText('No icons match')).toBeVisible()
+  await dialog.getByLabel('Search icons').fill('')
+  await icon('No icon').click()
+  await save.click()
+  await save.click()
+  await expect(dialog).toBeHidden()
+  expect((await categoryNamed(ledger, core, 'Rides')).icon ?? null).toBeNull()
 })
 
 test('a move offers no place inside the category itself, and takes its subtree along', async ({
@@ -158,7 +210,7 @@ test('a system category offers no actions and says why', async ({ page, ledger }
   await expect(page.getByRole('menu')).toHaveCount(0)
 
   await others.click()
-  await expect(expenses(page).getByText('It cannot be renamed, moved or archived.')).toBeVisible()
+  await expect(expenses(page).getByText('It cannot be edited, moved or archived.')).toBeVisible()
 })
 
 test.describe('on a desktop', () => {
@@ -178,7 +230,7 @@ test.describe('on a desktop', () => {
     await expect(page.getByRole('radio', { name: 'Income' })).toBeHidden()
 
     await expenses(page).getByRole('button', { name: 'Actions for Food' }).click()
-    await page.getByRole('menuitem', { name: 'Rename' }).click()
+    await page.getByRole('menuitem', { name: 'Edit' }).click()
     const dialog = page.getByRole('dialog')
     await dialog.getByLabel('Name').fill('Groceries')
     await dialog.getByRole('button', { name: 'Save' }).click()
