@@ -30,13 +30,12 @@ async function startEmpty(page: Page, name: string) {
   await page.getByRole('button', { name: 'Next' }).click()
 }
 
-async function draftAccount(page: Page, name: string, balance?: string) {
+async function draftAccount(page: Page, name: string) {
   await page.getByRole('button', { name: 'Add account' }).click()
-  await page.getByLabel('Name', { exact: true }).fill(name)
-  if (balance !== undefined) {
-    await page.getByLabel('Balance today (optional)').fill(balance)
-  }
-  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name', { exact: true }).fill(name)
+  await dialog.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(dialog).toBeHidden()
 }
 
 // A workspace made through the UI may exist before its page does, as when a send fails halfway
@@ -52,7 +51,7 @@ const idFromUrl = (page: Page) => new URL(page.url()).pathname.split('/').pop()!
 const categoriesOf = async (core: Core, id: string) =>
   (await core.get<{ items: Iconed[] }>(`/workspaces/${id}/categories`)).items
 
-test('Start empty sends an adjusted tree and two accounts, and activates the workspace', async ({
+test('Start empty sends an adjusted tree and the seeded accounts as edited, and activates the workspace', async ({
   page,
   core,
 }) => {
@@ -100,8 +99,20 @@ test('Start empty sends an adjusted tree and two accounts, and activates the wor
     await expect(page.getByRole('region', { name: 'Income' })).toBeVisible()
     await page.getByRole('button', { name: 'Next' }).click()
 
-    await draftAccount(page, 'Card', '100')
-    await draftAccount(page, 'Cash')
+    // Seeded at a recorded zero: Current edited into Card, Savings removed, Cash kept, a Loan added with no balance
+    await page.getByRole('button', { name: 'Edit Current' }).click()
+    await dialog.getByLabel('Name', { exact: true }).fill('Card')
+    await dialog.getByLabel('Balance today (optional)').fill('100')
+    await dialog.getByRole('button', { name: 'Choose an icon' }).click()
+    await dialog.getByLabel('Search icons').fill('wallet')
+    await dialog.getByRole('button', { name: 'Wallet', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    // Back on the form, what was typed kept through the picker
+    await expect(dialog.getByLabel('Balance today (optional)')).toHaveValue('100')
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
+    await page.getByRole('button', { name: 'Remove Savings' }).click()
+    await draftAccount(page, 'Loan')
     await page.getByRole('button', { name: 'Create workspace' }).click()
     await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/)
     const id = idFromUrl(page)
@@ -115,8 +126,21 @@ test('Start empty sends an adjusted tree and two accounts, and activates the wor
     expect(named('Groceries')?.icon).toBe('icon.food.groceries')
     expect(named('Garden')?.icon).toBe('icon.home.garden')
 
-    const accounts = await core.get<{ items: Account[] }>(`/workspaces/${id}/accounts`)
-    expect(accounts.items.map((account) => account.name).sort()).toEqual(['Card', 'Cash'])
+    const accounts = (await core.get<{ items: Account[] }>(`/workspaces/${id}/accounts`)).items
+    expect(accounts.map((account) => account.name).sort()).toEqual(['Card', 'Cash', 'Loan'])
+    const account = (each: string) => accounts.find((one) => one.name === each)!
+    expect(account('Card').icon).toBe('icon.finance.wallet')
+    expect(account('Cash').icon).toBe('icon.finance.cash')
+    expect(account('Loan').icon ?? null).toBeNull()
+    const anchorsOf = async (each: string) =>
+      (
+        await core.get<{ items: { value: number }[] }>(
+          `/workspaces/${id}/accounts/${account(each).id}/balance-anchors`,
+        )
+      ).items.map((anchor) => Number(anchor.value))
+    expect(await anchorsOf('Card')).toEqual([100])
+    expect(await anchorsOf('Cash')).toEqual([0])
+    expect(await anchorsOf('Loan')).toEqual([])
     expect((await core.get<Workspace>(`/workspaces/${id}`)).status).toBe('ACTIVE')
   } finally {
     await deleteWorkspaceNamed(core, name)
@@ -177,13 +201,12 @@ test('a failed category is listed, and a retry creates the rest', async ({ page,
     await startEmpty(page, name)
     await page.getByRole('button', { name: 'Next' }).click()
     await page.getByRole('button', { name: 'Next' }).click()
-    await draftAccount(page, 'Card')
     await page.getByRole('button', { name: 'Create workspace' }).click()
 
     const failed = page
       .getByRole('alert')
       .filter({ hasText: 'The workspace was created, but not everything in it' })
-    await expect(failed).toContainText('Not created: Fuel, Card')
+    await expect(failed).toContainText('Not created: Fuel, Current, Savings, Cash')
     await expect(page).toHaveURL(/\/workspaces\/new$/)
 
     await page.unroute('**/api/v1/workspaces/*/categories')
@@ -197,7 +220,7 @@ test('a failed category is listed, and a retry creates the rest', async ({ page,
     // Sent once each: the retry sent only what the first attempt had not
     expect(named('Groceries')).toHaveLength(1)
     const accounts = await core.get<{ items: Account[] }>(`/workspaces/${idFromUrl(page)}/accounts`)
-    expect(accounts.items.map((account) => account.name)).toEqual(['Card'])
+    expect(accounts.items.map((account) => account.name).sort()).toEqual(['Cash', 'Current', 'Savings'])
   } finally {
     await deleteWorkspaceNamed(core, name)
   }

@@ -9,6 +9,7 @@ export interface Workspace {
 export interface Account {
   id: string
   name: string
+  icon?: string | null
 }
 export interface Category {
   id: string
