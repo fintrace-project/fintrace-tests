@@ -183,6 +183,68 @@ test('skipping all three steps creates only the workspace, still open to import'
   }
 })
 
+test('Import history creates the workspace on Import, and a retry after a refused file creates no second', async ({
+  page,
+  core,
+}) => {
+  const name = `Browser flow ${Date.now()}`
+  const named = async () =>
+    (await core.get<{ items: Named[] }>('/workspaces')).items.filter((each) => each.name === name)
+  // Through the real importer: no SQLite header, so it refuses the file before Core sees anything
+  const notADump = {
+    name: 'dump.mok',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from('This is not a SQLite file.'),
+  }
+  const nameField = page.getByLabel('Name', { exact: true })
+  try {
+    await page.goto('/workspaces/new')
+    // Core refuses a name holding a slash, so the first Import's create is refused
+    await nameField.fill(`${name}/`)
+    await page.getByText('Import history', { exact: true }).click()
+    await expect(page.getByText('1 of 2')).toBeVisible()
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByText('2 of 2')).toBeVisible()
+    await page.locator('input[type="file"]').setInputFiles(notADump)
+    await page.getByRole('button', { name: 'Import', exact: true }).click()
+
+    // Back on step 1 with the refusal, the file still chosen for step 2
+    await expect(page.getByText('1 of 2')).toBeVisible()
+    await expect(page.locator('#new-workspace-name-error')).toBeVisible()
+    await nameField.fill(name)
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByText('dump.mok')).toBeVisible()
+    // Nothing is created before a file goes out, nor by a refused create
+    expect(await named()).toHaveLength(0)
+
+    await page.getByRole('button', { name: 'Import', exact: true }).click()
+    const card = page.getByRole('alert').filter({ hasText: 'Nothing was imported' })
+    await expect(card).toContainText('The uploaded file is not a .mok dump')
+    await expect(page).toHaveURL(/\/workspaces\/new$/)
+    const [workspace] = await named()
+    expect(workspace?.status).toBe('NEW')
+    // The workspace exists now, so step 1 is out of reach
+    await expect(page.getByRole('button', { name: 'Back' })).toHaveCount(0)
+
+    // Counted only once the retry's upload has answered: the first card is still on screen until then
+    await page.locator('input[type="file"]').setInputFiles(notADump)
+    const retried = page.waitForResponse(
+      (response) =>
+        response.url().endsWith(`/workspaces/${workspace!.id}/import`) &&
+        response.request().method() === 'POST',
+    )
+    await page.getByRole('button', { name: 'Import', exact: true }).click()
+    await retried
+    await expect(card).toBeVisible()
+    expect((await named()).map((each) => each.id)).toEqual([workspace!.id])
+
+    await page.getByRole('button', { name: 'Open workspace' }).click()
+    await expect(page).toHaveURL(new RegExp(`/w/${workspace!.id}$`))
+  } finally {
+    await deleteWorkspaceNamed(core, name)
+  }
+})
+
 test('a failed category is listed, and a retry creates the rest', async ({ page, core }) => {
   const name = `Browser flow ${Date.now()}`
   try {
