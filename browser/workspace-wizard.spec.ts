@@ -1,6 +1,7 @@
 import {
   expect,
   longPress,
+  returnToTab,
   test,
   type Account,
   type Category,
@@ -8,12 +9,16 @@ import {
   type Workspace,
 } from './fixtures.ts'
 import type { Locator, Page } from '@playwright/test'
+import { fileURLToPath } from 'node:url'
 
 // A new workspace's Start empty path (4.33b): the default tree adjusted on the Categories page's tiles, the
-// first accounts drafted, nothing sent until Create
+// first accounts drafted, nothing sent until Create. Import history (4.40, 4.41): the file uploaded, then what
+// arrived shown and edited against Core.
 
 type Named = Workspace & { name: string }
-type Iconed = Category & { kind: string }
+type Iconed = Category & { kind: string; archived?: boolean }
+
+const DUMP_S = fileURLToPath(new URL('../dumps/mok/S/S.mok', import.meta.url))
 
 // Anchored, so "Actions for Food" is not the tile; a parent's badge is read before its name
 const tile = (within: Locator, name: string) =>
@@ -49,7 +54,30 @@ async function deleteWorkspaceNamed(core: Core, name: string) {
 const idFromUrl = (page: Page) => new URL(page.url()).pathname.split('/').pop()!
 
 const categoriesOf = async (core: Core, id: string) =>
-  (await core.get<{ items: Iconed[] }>(`/workspaces/${id}/categories`)).items
+  (await core.get<{ items: Iconed[] }>(`/workspaces/${id}/categories?includeArchived=true`)).items
+
+// Through the real importer, up to the result's counts on step 2; the new workspace's id from Core
+async function importDumpS(page: Page, core: Core, name: string): Promise<string> {
+  await page.goto('/workspaces/new')
+  await page.getByLabel('Name', { exact: true }).fill(name)
+  await page.getByText('Import history', { exact: true }).click()
+  await page.getByRole('button', { name: 'Next' }).click()
+  await page.locator('input[type="file"]').setInputFiles(DUMP_S)
+  await page.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(page.getByRole('heading', { name: `Imported into ${name}` })).toBeVisible({ timeout: 45_000 })
+  await expect(page.getByText('2 of 5')).toBeVisible()
+  const { items } = await core.get<{ items: Named[] }>('/workspaces')
+  return items.find((each) => each.name === name)!.id
+}
+
+// The branch's top level as Core holds it, the system categories aside, in a fixed order
+async function topLevelExpenses(core: Core, id: string): Promise<Iconed[]> {
+  const categories = await categoriesOf(core, id)
+  const root = categories.find((category) => category.systemCode === 'EXPENSE_ROOT')!
+  return categories
+    .filter((each) => each.parentId === root.id && !each.systemCode && !each.archived)
+    .sort((a, b) => a.name.localeCompare(b.name))
+}
 
 test('Start empty sends an adjusted tree and the seeded accounts as edited, and activates the workspace', async ({
   page,
@@ -202,14 +230,14 @@ test('Import history creates the workspace on Import, and a retry after a refuse
     // Core refuses a name holding a slash, so the first Import's create is refused
     await nameField.fill(`${name}/`)
     await page.getByText('Import history', { exact: true }).click()
-    await expect(page.getByText('1 of 2')).toBeVisible()
+    await expect(page.getByText('1 of 5')).toBeVisible()
     await page.getByRole('button', { name: 'Next' }).click()
-    await expect(page.getByText('2 of 2')).toBeVisible()
+    await expect(page.getByText('2 of 5')).toBeVisible()
     await page.locator('input[type="file"]').setInputFiles(notADump)
     await page.getByRole('button', { name: 'Import', exact: true }).click()
 
     // Back on step 1 with the refusal, the file still chosen for step 2
-    await expect(page.getByText('1 of 2')).toBeVisible()
+    await expect(page.getByText('1 of 5')).toBeVisible()
     await expect(page.locator('#new-workspace-name-error')).toBeVisible()
     await nameField.fill(name)
     await page.getByRole('button', { name: 'Next' }).click()
@@ -284,6 +312,151 @@ test('a failed category is listed, and a retry creates the rest', async ({ page,
     const accounts = await core.get<{ items: Account[] }>(`/workspaces/${idFromUrl(page)}/accounts`)
     expect(accounts.items.map((account) => account.name).sort()).toEqual(['Cash', 'Current', 'Savings'])
   } finally {
+    await deleteWorkspaceNamed(core, name)
+  }
+})
+
+test('after an import, the wizard shows the imported tree and accounts, each change reaching Core at once', async ({
+  page,
+  core,
+}) => {
+  const name = `Browser flow ${Date.now()}`
+  let uploads = 0
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith('/import')) {
+      uploads++
+    }
+  })
+  const dialog = page.getByRole('dialog')
+  const expense = page.getByRole('region', { name: 'Expense' })
+  try {
+    const id = await importDumpS(page, core, name)
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByText('3 of 5')).toBeVisible()
+    await expect(expense).toBeVisible()
+
+    // Back shows the import's result as it was, nothing uploaded again
+    await page.getByRole('button', { name: 'Back' }).click()
+    await expect(page.getByText('2 of 5')).toBeVisible()
+    await expect(page.getByRole('heading', { name: `Imported into ${name}` })).toBeVisible()
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByText('3 of 5')).toBeVisible()
+    expect(uploads).toBe(1)
+
+    const [renamed, archived] = await topLevelExpenses(core, id)
+    await chooseFromMenu(page, tile(expense, renamed!.name), 'Edit')
+    await dialog.getByLabel('Name').fill(`${renamed!.name} renamed`)
+    await dialog.getByRole('button', { name: 'Choose an icon' }).click()
+    await dialog.getByLabel('Search icons').fill('garden')
+    await dialog.getByRole('button', { name: 'Garden', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(tile(expense, `${renamed!.name} renamed`)).toBeVisible()
+
+    // Archived, it leaves the tiles for the branch's archived list, as on the Categories page
+    await chooseFromMenu(page, tile(expense, archived!.name), 'Archive')
+    await dialog.getByRole('button', { name: 'Archive' }).click()
+    await expect(dialog).toBeHidden()
+    await expect(tile(expense, archived!.name)).toHaveCount(0)
+    await expense.getByRole('button', { name: /^\d+ archived$/ }).click()
+    await expect(expense.getByRole('button', { name: `Restore ${archived!.name}` })).toBeVisible()
+
+    const categories = await categoriesOf(core, id)
+    const held = (each: Iconed) => categories.find((category) => category.id === each.id)!
+    expect(held(renamed!).name).toBe(`${renamed!.name} renamed`)
+    expect(held(renamed!).icon).toBe('icon.home.garden')
+    expect(held(archived!).archived).toBe(true)
+
+    // Next leaves a step as it is
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByText('4 of 5')).toBeVisible()
+    await expect(page.getByRole('region', { name: 'Income' })).toBeVisible()
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByText('5 of 5')).toBeVisible()
+
+    // The card stays in the wizard: no link to the account's page
+    await expect(page.getByRole('link', { name: /^Cash, EUR/ })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Actions for Cash' }).click()
+    await page.getByRole('menuitem', { name: 'Edit' }).click()
+    await dialog.getByRole('button', { name: 'Choose an icon' }).click()
+    await dialog.getByLabel('Search icons').fill('safe')
+    await dialog.getByRole('button', { name: 'Safe', exact: true }).click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await dialog.getByRole('button', { name: 'Save' }).click()
+    await expect(dialog).toBeHidden()
+    const iconOfCash = async () =>
+      (await core.get<{ items: Account[] }>(`/workspaces/${id}/accounts`)).items.find(
+        (account) => account.name === 'Cash',
+      )?.icon ?? null
+    await expect.poll(iconOfCash).toBe('icon.finance.safe')
+
+    await expect(page.getByRole('button', { name: 'Next' })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Open workspace' }).click()
+    await expect(page).toHaveURL(new RegExp(`/w/${id}$`))
+  } finally {
+    await deleteWorkspaceNamed(core, name)
+  }
+})
+
+test('the review waits for the workspace list: loading while it lacks the workspace, read only while it says IMPORTING', async ({
+  page,
+  core,
+}) => {
+  const name = `Browser flow ${Date.now()}`
+  // What the workspace list answers about the new workspace: as Core has it, left out, or still importing
+  let shown: 'as-is' | 'missing' | 'importing' = 'as-is'
+  await page.route(
+    (url) => url.pathname === '/api/v1/workspaces',
+    async (route) => {
+      if (route.request().method() !== 'GET' || shown === 'as-is') {
+        return route.continue()
+      }
+      const response = await route.fetch()
+      const body = (await response.json()) as { items: Named[] }
+      const items =
+        shown === 'missing'
+          ? body.items.filter((each) => each.name !== name)
+          : body.items.map((each) => (each.name === name ? { ...each, status: 'IMPORTING' } : each))
+      await route.fulfill({ response, json: { ...body, items } })
+    },
+  )
+  const listRead = () =>
+    page.waitForResponse(
+      (response) => new URL(response.url()).pathname === '/api/v1/workspaces' && response.ok(),
+    )
+  const expense = page.getByRole('region', { name: 'Expense' })
+  try {
+    const id = await importDumpS(page, core, name)
+    const [first] = await topLevelExpenses(core, id)
+
+    // The workspace missing from the list: the step shows loading, nothing breaks
+    shown = 'missing'
+    let read = listRead()
+    await returnToTab(page)
+    await read
+    await page.getByRole('button', { name: 'Next' }).click()
+    await expect(page.getByText('3 of 5')).toBeVisible()
+    await expect(page.getByText('Loading…')).toBeVisible()
+    await expect(expense).toHaveCount(0)
+
+    // Read as IMPORTING: the tiles show, but nothing offers a change
+    shown = 'importing'
+    read = listRead()
+    await returnToTab(page)
+    await read
+    await expect(tile(expense, first!.name)).toBeVisible()
+    await expect(expense.getByRole('button', { name: 'New category' })).toHaveCount(0)
+    await expect(expense.getByText('Press and hold a category to edit, move or archive it.')).toHaveCount(0)
+
+    // The list as Core has it: the editor arrives
+    shown = 'as-is'
+    read = listRead()
+    await returnToTab(page)
+    await read
+    await expect(expense.getByRole('button', { name: 'New category' })).toBeVisible()
+  } finally {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
     await deleteWorkspaceNamed(core, name)
   }
 })
