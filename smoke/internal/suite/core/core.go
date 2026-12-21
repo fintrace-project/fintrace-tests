@@ -40,6 +40,18 @@ type category struct {
 	SystemCode *string `json:"systemCode"`
 }
 
+type treeCategory struct {
+	ID       string `json:"id"`
+	ParentID string `json:"parentId"`
+	Name     string `json:"name"`
+	Icon     string `json:"icon"`
+}
+
+type treeNode struct {
+	Category treeCategory `json:"category"`
+	Children []treeNode   `json:"children"`
+}
+
 type transfer struct {
 	ID     string `json:"id"`
 	Source struct {
@@ -293,7 +305,68 @@ func (r *run) category(ws string) string {
 	}
 	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/categories",
 		map[string]any{"name": "food", "parentId": root, "icon": nil}), 201, "category created")
-	return decode[entity](r).ID
+	food := decode[entity](r).ID
+	r.icons()
+	r.categoryTree()
+	return food
+}
+
+func (r *run) icons() {
+	r.Report.Note("the icon set")
+	r.code(r.call(http.MethodGet, "/icons", nil), 200, "icons listed")
+	icons := decode[wholeList[struct {
+		Name string `json:"name"`
+	}]](r)
+	held := false
+	for _, i := range icons.Items {
+		held = held || i.Name == "icon.general.income"
+	}
+	r.check("the set holds the income seed's icon", held, true)
+}
+
+// In a workspace of its own, so the tree is what activates it
+func (r *run) categoryTree() {
+	r.Report.Note("a category tree in a fresh workspace")
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-tree", "defaultCurrency": "EUR"}),
+		201, "workspace created")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+	r.call(http.MethodGet, "/workspaces/"+ws+"/categories", nil)
+	var root string
+	for _, c := range decode[wholeList[category]](r).Items {
+		if c.SystemCode != nil && *c.SystemCode == "EXPENSE_ROOT" {
+			root = c.ID
+		}
+	}
+
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/categories", map[string]any{
+		"name": "food", "parentId": root, "icon": "icon.no.such",
+	}), 400, "an icon outside the set is refused")
+	r.problem("VALIDATION_FAILED")
+	p := decode[problem](r)
+	r.check("the refusal names the field", len(p.Errors) > 0 && p.Errors[0].Field == "icon", true)
+
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/categories/tree", map[string]any{"nodes": []any{
+		map[string]any{"parentId": root, "name": "food", "icon": "icon.food.groceries", "children": []any{
+			map[string]any{"name": "cafe", "icon": "icon.food.cafe"},
+			map[string]any{"name": "shop"},
+		}},
+	}}), 201, "a two-level tree created")
+	tree := decode[wholeList[treeNode]](r).Items
+	if !r.Report.Equal("the answer is the tree, one top-level node with two children",
+		len(tree) == 1 && len(tree[0].Children) == 2, true, r.last.Body) {
+		return
+	}
+	r.check("its top node sits under the root", tree[0].Category.ParentID, root)
+	r.check("its children sit under it", tree[0].Children[1].Category.ParentID, tree[0].Category.ID)
+	r.check("the tree activated the workspace", r.statusOf(ws), "ACTIVE")
+
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/categories/"+tree[0].Children[0].Category.ID, nil),
+		200, "a child read back")
+	r.check("  it is the one created, under its parent", decode[treeCategory](r),
+		treeCategory{tree[0].Children[0].Category.ID, tree[0].Category.ID, "cafe", "icon.food.cafe"})
+	r.dbCheck("the tree's three categories are stored at one moment", int64(1),
+		"SELECT count(DISTINCT recorded_at) FROM t_categories WHERE workspace_id = $1 AND system_code IS NULL", ws)
 }
 
 func (r *run) operation(ws, cash, food string) {
