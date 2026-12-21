@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { expect, test, type Workspace } from './fixtures.ts'
+
+const DUMP_S = fileURLToPath(new URL('../dumps/mok/S/S.mok', import.meta.url))
 
 test('a workspace goes from new through archived to deleted, its first account closing import', async ({
   page,
@@ -111,30 +115,64 @@ test('an operation submitted after the workspace was archived elsewhere is refus
   await expect(dialog.getByLabel('Amount')).toHaveValue('25')
 })
 
-test('an upload the BFF gave up on reads the workspace to say whether anything landed', async ({
-  page,
-  core,
-}) => {
+for (const gateway of [
+  { by: 'the BFF', status: 504, body: 'Gateway Timeout' },
+  { by: 'Cloudflare', status: 524, body: '<!DOCTYPE html><title>A timeout occurred</title>' },
+]) {
+  test(`an upload ${gateway.by} gave up on reads the workspace to say whether anything landed`, async ({
+    page,
+    core,
+  }) => {
+    const workspace = await core.post<Workspace>('/workspaces', {
+      workspaceName: `Browser flow ${Date.now()}`,
+      defaultCurrency: 'EUR',
+    })
+    try {
+      // The importer is never reached, so the workspace stays NEW: what a timeout looks like when nothing landed
+      await page.route(`**/api/v1/workspaces/${workspace.id}/import`, (route) =>
+        route.fulfill({ status: gateway.status, contentType: 'text/html', body: gateway.body }),
+      )
+      await page.goto(`/w/${workspace.id}/import`)
+      await page.locator('input[type="file"]').setInputFiles({
+        name: 'dump.mok',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from('not read'),
+      })
+      await page.getByRole('button', { name: 'Import', exact: true }).click()
+
+      await expect(page.getByText('The import did not finish, so nothing was kept.')).toBeVisible()
+      await page.getByRole('button', { name: 'Choose another file' }).click()
+      await expect(page.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
+    } finally {
+      await core.deleteWorkspaceIfThere(workspace.id)
+    }
+  })
+}
+
+test("an import that finished behind Cloudflare's timeout is read as landed", async ({ page, core }) => {
   const workspace = await core.post<Workspace>('/workspaces', {
     workspaceName: `Browser flow ${Date.now()}`,
     defaultCurrency: 'EUR',
   })
   try {
-    // The importer is never reached, so the workspace stays NEW: what a timeout looks like when nothing landed
-    await page.route(`**/api/v1/workspaces/${workspace.id}/import`, (route) =>
-      route.fulfill({ status: 504, contentType: 'text/plain', body: 'Gateway Timeout' }),
-    )
-    await page.goto(`/w/${workspace.id}/import`)
-    await page.locator('input[type="file"]').setInputFiles({
-      name: 'dump.mok',
-      mimeType: 'application/octet-stream',
-      buffer: Buffer.from('not read'),
+    await page.route(`**/api/v1/workspaces/${workspace.id}/import`, async (route) => {
+      const imported = await page.request.post(`/api/v1/workspaces/${workspace.id}/import`, {
+        multipart: {
+          file: { name: 'S.mok', mimeType: 'application/octet-stream', buffer: readFileSync(DUMP_S) },
+        },
+        headers: { Origin: new URL(page.url()).origin },
+        timeout: 120_000,
+      })
+      expect(imported.status()).toBe(200)
+      await route.fulfill({ status: 524, contentType: 'text/html', body: '<!DOCTYPE html>' })
     })
+    await page.goto(`/w/${workspace.id}/import`)
+    await page.locator('input[type="file"]').setInputFiles(DUMP_S)
     await page.getByRole('button', { name: 'Import', exact: true }).click()
 
-    await expect(page.getByText('The import did not finish, so nothing was kept.')).toBeVisible()
-    await page.getByRole('button', { name: 'Choose another file' }).click()
-    await expect(page.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
+    await expect(
+      page.getByText('The import finished after the connection gave up, so its summary was lost'),
+    ).toBeVisible({ timeout: 30_000 })
   } finally {
     await core.deleteWorkspaceIfThere(workspace.id)
   }
