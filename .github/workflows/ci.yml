@@ -19,9 +19,9 @@ jobs:
       run:
         working-directory: smoke
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: smoke/go.mod
           cache-dependency-path: smoke/go.sum
@@ -45,9 +45,9 @@ jobs:
       run:
         working-directory: browser
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: browser/.nvmrc
           cache: npm
