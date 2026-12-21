@@ -273,14 +273,12 @@ test('Import history creates the workspace on Import, and a retry after a refuse
   }
 })
 
-test('a failed category is listed, and a retry creates the rest', async ({ page, core }) => {
+test('a refused tree lists every category, and a retry creates each once', async ({ page, core }) => {
   const name = `Browser flow ${Date.now()}`
   try {
-    // Core refuses Fuel once; every other request goes through
     let refused = false
-    await page.route('**/api/v1/workspaces/*/categories', async (route) => {
-      const request = route.request()
-      if (!refused && request.method() === 'POST' && request.postDataJSON()?.name === 'Fuel') {
+    await page.route('**/api/v1/workspaces/*/categories/tree', async (route) => {
+      if (!refused && route.request().method() === 'POST') {
         refused = true
         await route.fulfill({ status: 500, contentType: 'text/plain', body: 'Internal Server Error' })
       } else {
@@ -296,10 +294,13 @@ test('a failed category is listed, and a retry creates the rest', async ({ page,
     const failed = page
       .getByRole('alert')
       .filter({ hasText: 'The workspace was created, but not everything in it' })
-    await expect(failed).toContainText('Not created: Fuel, Current, Savings, Cash')
+    await expect(failed).toContainText('Groceries')
+    await expect(failed).toContainText('Fuel')
+    await expect(failed).toContainText('Salary, ')
+    await expect(failed).toContainText('Current, Savings, Cash')
     await expect(page).toHaveURL(/\/workspaces\/new$/)
 
-    await page.unroute('**/api/v1/workspaces/*/categories')
+    await page.unroute('**/api/v1/workspaces/*/categories/tree')
     await page.getByRole('button', { name: 'Retry' }).click()
     await expect(page).toHaveURL(/\/w\/[0-9a-f-]{36}$/)
 
@@ -307,7 +308,6 @@ test('a failed category is listed, and a retry creates the rest', async ({ page,
     const named = (each: string) => categories.filter((category) => category.name === each)
     expect(named('Fuel')).toHaveLength(1)
     expect(named('Fuel')[0]?.parentId).toBe(named('Transport')[0]?.id)
-    // Sent once each: the retry sent only what the first attempt had not
     expect(named('Groceries')).toHaveLength(1)
     const accounts = await core.get<{ items: Account[] }>(`/workspaces/${idFromUrl(page)}/accounts`)
     expect(accounts.items.map((account) => account.name).sort()).toEqual(['Cash', 'Current', 'Savings'])
