@@ -46,3 +46,40 @@ test.describe('on a desktop', () => {
     await expect(page).toHaveURL(/\/workspaces$/)
   })
 })
+
+const challenge = {
+  status: 403,
+  headers: { 'cf-mitigated': 'challenge' },
+  contentType: 'text/html',
+  body: '<!DOCTYPE html>',
+}
+
+test("the edge's challenge reloads the page, which passes it", async ({ page }) => {
+  let documents = 0
+  page.on('request', (request) => {
+    if (request.resourceType() === 'document') {
+      documents++
+    }
+  })
+  await page.route('**/api/v1/workspaces*', (route) =>
+    documents < 2 ? route.fulfill(challenge) : route.continue(),
+  )
+
+  await page.goto('/workspaces')
+  await expect.poll(() => documents).toBe(2)
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+  await expect(page.getByText('Could not load workspaces.')).toHaveCount(0)
+  await expect(page.getByText('You do not have access to do this.')).toHaveCount(0)
+})
+
+test('a challenge again within the minute is said, not reloaded in a loop', async ({ page }) => {
+  await page.route('**/api/v1/workspaces*', (route) => route.fulfill(challenge))
+  let loads = 0
+  page.on('load', () => loads++)
+
+  await page.goto('/workspaces')
+  await expect(
+    page.getByText("The connection's security check has expired. Reload the page to pass it again."),
+  ).toBeVisible()
+  expect(loads).toBe(2)
+})
