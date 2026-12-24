@@ -427,7 +427,7 @@ func (r *run) firstEntry(ws string, accounts []account) {
 	const amount = 12.50
 	// Not before the import's final anchors, which carry today's balances, and a minute back: Core refuses a
 	// future date by its own clock, which a deployed stack's need not share with this one.
-	occurredAt := time.Now().Add(-time.Minute).In(r.Zone).Format("2006-01-02T15:04:05")
+	occurredAt := time.Now().Add(-time.Minute).In(r.Zone).Format(time.RFC3339)
 	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
 		"amount": amount, "occurredAt": occurredAt, "kind": "EXPENSE",
 		"accountId": target.ID, "categoryId": nil, "comment": "smoke: first entry",
@@ -485,12 +485,13 @@ func (r *run) readBalances(ws string) []balance {
 }
 
 func (r *run) upload(ws string, content []byte) apiclient.Response {
-	r.last = r.Client.Upload(r.ctx, api+"/workspaces/"+ws+"/import", "file", "dump.mok", content)
+	r.last = r.Client.Upload(r.ctx, api+"/workspaces/"+ws+"/import", "file", "dump.mok", content,
+		map[string]string{"timeZone": r.Zone.String()})
 	return r.last
 }
 
 func (r *run) call(method, path string, body any) apiclient.Response {
-	r.last = r.Client.Do(r.ctx, method, api+path, body)
+	r.last = r.Client.Do(r.ctx, method, api+suite.WithTimeZone(method, path, r.Zone), body)
 	return r.last
 }
 

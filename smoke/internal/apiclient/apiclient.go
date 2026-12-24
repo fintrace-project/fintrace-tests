@@ -78,11 +78,21 @@ func (c *Client) Do(ctx context.Context, method, path string, body any) Response
 	return c.send(req)
 }
 
-// Upload posts one file as a multipart form part.
-func (c *Client) Upload(ctx context.Context, path, field, filename string, content []byte) Response {
+// Upload posts one file as a multipart form part, after the plain fields given, such as the importer's
+// timeZone.
+func (c *Client) Upload(ctx context.Context, path, field, filename string, content []byte, fields map[string]string) Response {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	part, err := w.CreateFormFile(field, filename)
+	var err error
+	for name, value := range fields {
+		if err = w.WriteField(name, value); err != nil {
+			break
+		}
+	}
+	var part io.Writer
+	if err == nil {
+		part, err = w.CreateFormFile(field, filename)
+	}
 	if err == nil {
 		_, err = part.Write(content)
 	}

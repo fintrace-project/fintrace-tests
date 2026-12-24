@@ -239,8 +239,9 @@ func Run(ctx context.Context, t suite.Target) {
 	r.recorder(ws)
 	r.feeds(ws, cash, card, food)
 	r.lifecycle()
+	r.offsets()
 
-	r.Report.Section("12. Clean up")
+	r.Report.Section("13. Clean up")
 	r.code(r.deleteWorkspace(ws, r.versionOf(ws)), 204, "the data workspace is deleted too")
 }
 
@@ -810,8 +811,59 @@ func (r *run) lifecycle() {
 		"SELECT status = 'DELETED' AND deleted_at IS NOT NULL FROM t_workspaces WHERE id = $1", ws)
 }
 
+// offsets runs in a workspace of its own: a row is bucketed by its own offset, so a Tokyo time in the data
+// workspace could land in another month than the caller's.
+func (r *run) offsets() {
+	r.Report.Section("12. Time zones: an offset kept, a zone required")
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		r.check("Asia/Tokyo loads", err, nil)
+		return
+	}
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-zones", "defaultCurrency": "EUR"}),
+		201, "workspace created")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("abroad", nil)), 201, "account created")
+	acc := decode[entity](r).ID
+
+	sent := time.Now().In(tokyo).Format(time.RFC3339)
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
+		"amount": 5, "occurredAt": sent, "kind": "EXPENSE",
+		"accountId": acc, "categoryId": nil, "comment": "smoke: written in Tokyo",
+	}), 201, "an operation at +09:00 created")
+	op := decode[entity](r).ID
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/operations/"+op, nil), 200, "read back")
+	got := decode[struct {
+		OccurredAt string `json:"occurredAt"`
+	}](r).OccurredAt
+	r.check("  it comes back at +09:00", strings.HasSuffix(got, "+09:00"), true)
+	at, _ := time.Parse(time.RFC3339Nano, got)
+	want, _ := time.Parse(time.RFC3339, sent)
+	r.check("  at the instant it was sent", at.Equal(want), true)
+	r.dbCheck("  stored with occurred_offset 32400 seconds", true,
+		"SELECT occurred_offset = 32400 FROM t_operations WHERE id = $1", op)
+	r.dbCheck("  occurred_at is a timestamptz", "timestamp with time zone",
+		`SELECT data_type FROM information_schema.columns
+		 WHERE table_name = 't_operations' AND column_name = 'occurred_at'`)
+
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
+		"amount": 5, "occurredAt": time.Now().In(tokyo).Format("2006-01-02T15:04:05"), "kind": "EXPENSE",
+		"accountId": acc, "categoryId": nil, "comment": nil,
+	}), 400, "a time without its offset is refused")
+	r.problem("MALFORMED_REQUEST")
+
+	// Straight through the client: call would add the zone
+	r.code(r.Client.Do(r.ctx, http.MethodGet, api+"/workspaces/"+ws+"/statistics/cashflow?granularity=MONTH", nil),
+		400, "statistics without timeZone are refused")
+	r.problem("MALFORMED_REQUEST")
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/cashflow?granularity=MONTH&timeZone=Mars/Olympus_Mons", nil),
+		400, "statistics in an unknown zone are refused")
+	r.problem("MALFORMED_REQUEST")
+}
+
 func (r *run) call(method, path string, body any) apiclient.Response {
-	r.last = r.Client.Do(r.ctx, method, api+path, body)
+	r.last = r.Client.Do(r.ctx, method, api+suite.WithTimeZone(method, path, r.Zone), body)
 	return r.last
 }
 
@@ -896,8 +948,9 @@ func (r *run) cleanUp() {
 	}
 }
 
+// now is the caller's wall clock at its zone's current offset, as a client sends it
 func (r *run) now() string {
-	return time.Now().In(r.Zone).Format("2006-01-02T15:04:05")
+	return time.Now().In(r.Zone).Format(time.RFC3339)
 }
 
 func (r *run) pause() {
