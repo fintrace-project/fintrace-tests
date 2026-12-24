@@ -30,7 +30,7 @@ test('an expense is added back-dated and edited into an income, the balance foll
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Amount').fill('25')
   await dialog.getByRole('button', { name: groceries.name }).click()
-  await dialog.locator('input[type="datetime-local"]').fill(occurredAt)
+  await dialog.locator('input[type="datetime-local"]').fill(occurredAt.slice(0, 16))
   await dialog.getByLabel('Comment (optional)').fill(comment)
   await dialog.getByRole('button', { name: 'Add expense' }).click()
   await expect(dialog).toBeHidden()
@@ -39,11 +39,10 @@ test('an expense is added back-dated and edited into an income, the balance foll
   await expect(row).toContainText(groceries.name)
   await expect(row).toContainText('25.00')
   await expect(header).toHaveText(NEGATIVE('25.00'))
-  // Back-dated as entered, never shifted to UTC
+  // Back-dated as entered, at the offset of its own date, never shifted to UTC
   const feed = await core.get<{ items: OperationItem[] }>(`/workspaces/${workspace.id}/feed`)
-  expect(feed.items.find((item) => item.comment === comment)?.occurredAt).toMatch(
-    new RegExp(`^${occurredAt}`),
-  )
+  const written = feed.items.find((item) => item.comment === comment)!.occurredAt
+  expect([written.slice(0, 16), written.slice(-6)]).toEqual([occurredAt.slice(0, 16), occurredAt.slice(-6)])
 
   await row.click()
   // The label is what a finger reaches: the radio inside it is visually hidden

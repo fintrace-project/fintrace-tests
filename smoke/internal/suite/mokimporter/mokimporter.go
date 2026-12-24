@@ -85,8 +85,8 @@ func Run(ctx context.Context, t suite.Target) {
 func (r *run) authentication() {
 	r.Report.Section("0. Authentication")
 	path := importPath(randomID())
-	r.code(r.Client.Anonymous().Upload(r.ctx, path, "file", "dump.mok", []byte("x")), 401, "an upload without a token")
-	r.code(r.Client.WithToken("not.a.token").Upload(r.ctx, path, "file", "dump.mok", []byte("x")), 401, "an upload with a forged token")
+	r.code(r.Client.Anonymous().Upload(r.ctx, path, "file", "dump.mok", []byte("x"), nil), 401, "an upload without a token")
+	r.code(r.Client.WithToken("not.a.token").Upload(r.ctx, path, "file", "dump.mok", []byte("x"), nil), 401, "an upload with a forged token")
 	r.code(r.Client.Anonymous().Do(r.ctx, http.MethodGet, "/actuator/health", nil), 200, "the health probe answers without a token")
 }
 
@@ -184,12 +184,12 @@ func (r *run) problem(resp apiclient.Response, status int, code, label string) {
 }
 
 func (r *run) upload(ws string, content []byte) apiclient.Response {
-	r.last = r.Client.Upload(r.ctx, importPath(ws), "file", "dump.mok", content)
+	r.last = r.Client.Upload(r.ctx, importPath(ws), "file", "dump.mok", content, map[string]string{"timeZone": r.Zone.String()})
 	return r.last
 }
 
 func (r *run) core(method, path string, body any) apiclient.Response {
-	r.last = r.Core.Do(r.ctx, method, api+path, body)
+	r.last = r.Core.Do(r.ctx, method, api+suite.WithTimeZone(method, path, r.Zone), body)
 	return r.last
 }
 

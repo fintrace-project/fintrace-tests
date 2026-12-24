@@ -14,8 +14,8 @@ export default defineConfig({
   use: {
     baseURL: process.env.BFF_URL ?? 'http://localhost:8100',
     ...devices['Pixel 7'],
-    // The stack's pinned TZ, so "now" in the browser is never ahead of Core's
-    timezoneId: 'Europe/Nicosia',
+    // Any zone works: Core judges "the future" by the instant; time-zones.spec.ts sets its own
+    timezoneId: 'Europe/Berlin',
     locale: 'en-GB',
     trace: 'retain-on-failure',
   },

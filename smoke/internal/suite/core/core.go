@@ -3,8 +3,10 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -239,8 +241,10 @@ func Run(ctx context.Context, t suite.Target) {
 	r.recorder(ws)
 	r.feeds(ws, cash, card, food)
 	r.lifecycle()
+	r.offsets()
+	r.travel()
 
-	r.Report.Section("12. Clean up")
+	r.Report.Section("14. Clean up")
 	r.code(r.deleteWorkspace(ws, r.versionOf(ws)), 204, "the data workspace is deleted too")
 }
 
@@ -810,8 +814,138 @@ func (r *run) lifecycle() {
 		"SELECT status = 'DELETED' AND deleted_at IS NOT NULL FROM t_workspaces WHERE id = $1", ws)
 }
 
+// offsets runs in a workspace of its own: a row is bucketed by its own offset, so a Tokyo time in the data
+// workspace could land in another month than the caller's.
+func (r *run) offsets() {
+	r.Report.Section("12. Time zones: an offset kept, a zone required")
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		r.check("Asia/Tokyo loads", err, nil)
+		return
+	}
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-zones", "defaultCurrency": "EUR"}),
+		201, "workspace created")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("abroad", nil)), 201, "account created")
+	acc := decode[entity](r).ID
+
+	sent := time.Now().In(tokyo).Format(time.RFC3339)
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
+		"amount": 5, "occurredAt": sent, "kind": "EXPENSE",
+		"accountId": acc, "categoryId": nil, "comment": "smoke: written in Tokyo",
+	}), 201, "an operation at +09:00 created")
+	op := decode[entity](r).ID
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/operations/"+op, nil), 200, "read back")
+	got := decode[struct {
+		OccurredAt string `json:"occurredAt"`
+	}](r).OccurredAt
+	r.check("  it comes back at +09:00", strings.HasSuffix(got, "+09:00"), true)
+	at, _ := time.Parse(time.RFC3339Nano, got)
+	want, _ := time.Parse(time.RFC3339, sent)
+	r.check("  at the instant it was sent", at.Equal(want), true)
+	r.dbCheck("  stored with occurred_offset 32400 seconds", true,
+		"SELECT occurred_offset = 32400 FROM t_operations WHERE id = $1", op)
+	r.dbCheck("  occurred_at is a timestamptz", "timestamp with time zone",
+		`SELECT data_type FROM information_schema.columns
+		 WHERE table_name = 't_operations' AND column_name = 'occurred_at'`)
+
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
+		"amount": 5, "occurredAt": time.Now().In(tokyo).Format("2006-01-02T15:04:05"), "kind": "EXPENSE",
+		"accountId": acc, "categoryId": nil, "comment": nil,
+	}), 400, "a time without its offset is refused")
+	r.problem("MALFORMED_REQUEST")
+
+	// Straight through the client: call would add the zone
+	r.code(r.Client.Do(r.ctx, http.MethodGet, api+"/workspaces/"+ws+"/statistics/cashflow?granularity=MONTH", nil),
+		400, "statistics without timeZone are refused")
+	r.problem("MALFORMED_REQUEST")
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/cashflow?granularity=MONTH&timeZone=Mars/Olympus_Mons", nil),
+		400, "statistics in an unknown zone are refused")
+	r.problem("MALFORMED_REQUEST")
+}
+
+// travel records a trip — Tokyo, New York, Tokyo again — and reads the statistics from both ends. Every
+// operation counts on its own day as written, so the figures agree whichever zone reads them; only "today"
+// is the reader's. The dates are fixed in a past November, when the two zones are 14 hours apart.
+func (r *run) travel() {
+	r.Report.Section("13. Travelling: written in Tokyo and New York, read from both")
+	tokyo, err1 := time.LoadLocation("Asia/Tokyo")
+	newYork, err2 := time.LoadLocation("America/New_York")
+	if err1 != nil || err2 != nil {
+		r.check("the zones load", errors.Join(err1, err2), nil)
+		return
+	}
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-travel", "defaultCurrency": "EUR"}),
+		201, "workspace created")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+	r.code(r.callIn(tokyo, http.MethodPost, "/workspaces/"+ws+"/accounts", account("travel", nil)), 201,
+		"account created in Tokyo")
+	acc := decode[entity](r).ID
+	spend := func(zone *time.Location, day, hour, minute int, amount float64, label string) {
+		at := time.Date(2025, time.November, day, hour, minute, 0, 0, zone).Format(time.RFC3339)
+		r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
+			"amount": amount, "occurredAt": at, "kind": "EXPENSE",
+			"accountId": acc, "categoryId": nil, "comment": "smoke: " + label,
+		}), 201, fmt.Sprintf("%.0f spent at %s", amount, at))
+	}
+
+	r.Report.Note("in Tokyo")
+	spend(tokyo, 10, 1, 0, 10, "Tokyo, after midnight: still 9 November in New York")
+	spend(tokyo, 10, 23, 30, 20, "Tokyo, late")
+	r.Report.Note("in New York")
+	spend(newYork, 10, 22, 0, 40, "New York, late: already 11 November in Tokyo")
+	spend(newYork, 11, 8, 0, 80, "New York, morning")
+	r.travelFigures(ws, newYork, map[string]float64{"2025-11-10": 70, "2025-11-11": 80}, 150)
+
+	r.Report.Note("back in Tokyo")
+	spend(tokyo, 11, 7, 0, 160, "Tokyo, morning: an instant before New York's 22:00 on the 10th")
+	for _, zone := range []*time.Location{tokyo, newYork} {
+		r.travelFigures(ws, zone, map[string]float64{"2025-11-10": 70, "2025-11-11": 240}, 310)
+	}
+}
+
+// travelFigures reads November's daily cashflow and the balance as the reader in zone, and checks the day
+// totals, the month's, the balance, and that "today" is the reader's.
+func (r *run) travelFigures(ws string, zone *time.Location, days map[string]float64, total float64) {
+	in := zone.String()
+	r.code(r.callIn(zone, http.MethodGet, "/workspaces/"+ws+"/statistics/cashflow?granularity=DAY&from=2025-11-01&to=2025-11-30", nil),
+		200, "November's daily cashflow read in "+in)
+	c := decode[cashflow](r)
+	got := map[string]float64{}
+	for _, b := range c.Buckets {
+		if v, ok := figure(b.Expense, "EUR").(float64); ok && v != 0 {
+			got[b.Start] = v
+		}
+	}
+	r.check("  each operation on its own day as written", got, days)
+	r.check("  the month's EUR expense", figure(c.Totals.Expense, "EUR"), total)
+
+	r.code(r.callIn(zone, http.MethodGet, "/workspaces/"+ws+"/statistics/balances/currencies", nil), 200,
+		"the balance read in "+in)
+	b := decode[currencyTotals](r)
+	var balance any = "missing"
+	for _, each := range b.Totals.ByCurrency {
+		if each.Currency == "EUR" {
+			balance = each.Total
+		}
+	}
+	r.check("  the EUR balance", balance, -total)
+	r.check("  as of today in "+in, b.AsOf, time.Now().In(zone).Format("2006-01-02"))
+}
+
+// callIn calls as a reader in zone rather than the run's
+func (r *run) callIn(zone *time.Location, method, path string, body any) apiclient.Response {
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return r.call(method, path+sep+"timeZone="+url.QueryEscape(zone.String()), body)
+}
+
 func (r *run) call(method, path string, body any) apiclient.Response {
-	r.last = r.Client.Do(r.ctx, method, api+path, body)
+	r.last = r.Client.Do(r.ctx, method, api+suite.WithTimeZone(method, path, r.Zone), body)
 	return r.last
 }
 
@@ -896,8 +1030,9 @@ func (r *run) cleanUp() {
 	}
 }
 
+// now is the caller's wall clock at its zone's current offset, as a client sends it
 func (r *run) now() string {
-	return time.Now().In(r.Zone).Format("2006-01-02T15:04:05")
+	return time.Now().In(r.Zone).Format(time.RFC3339)
 }
 
 func (r *run) pause() {

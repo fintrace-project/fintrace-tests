@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/fintrace-project/fintrace-tests/smoke/internal/apiclient"
 	"github.com/fintrace-project/fintrace-tests/smoke/internal/auth"
@@ -66,6 +67,7 @@ func run() int {
 	all := flag.Bool("all", false, "list every mismatching period, not only each row's first")
 	tolerance := flag.Float64("tolerance", 0.01, "how far apart two figures may be and still agree: the bot's doubles against Core's exact decimals")
 	logLevel := flag.String("log-level", "warn", "debug shows every call's headers and bodies, info every call")
+	zoneName := flag.String("tz", "", "the IANA zone the dump's times were written in and the bot counted days in; defaults to FINTRACE_LEGACY_ZONE")
 	flag.Parse()
 
 	var level slog.Level
@@ -113,6 +115,16 @@ func run() int {
 	if issuer == "" || secret == "" {
 		return usage("FINTRACE_OAUTH2_ISSUER_URI and FINTRACE_TEST_CLIENT_SECRET are required — set them or pass --env-file")
 	}
+	if *zoneName == "" {
+		*zoneName = env.Get("FINTRACE_LEGACY_ZONE")
+	}
+	if *zoneName == "" {
+		return usage("--tz is required without FINTRACE_LEGACY_ZONE")
+	}
+	zone, err := time.LoadLocation(*zoneName)
+	if err != nil {
+		return usage("bad --tz: %v", err)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -127,7 +139,7 @@ func run() int {
 
 	ws := *workspace
 	if mok != nil {
-		ws, err = importInto(ctx, core, apiclient.New(*importerURL, token.Access, hc), label, mok)
+		ws, err = importInto(ctx, core, apiclient.New(*importerURL, token.Access, hc), label, mok, zone)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -141,7 +153,7 @@ func run() int {
 		}
 	}
 
-	if err := compare(ctx, core, ws, bot, *tolerance, *all, rep); err != nil {
+	if err := compare(ctx, core, ws, bot, zone, *tolerance, *all, rep); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -151,7 +163,7 @@ func run() int {
 	return 0
 }
 
-func compare(ctx context.Context, core *apiclient.Client, ws string, bot botreport.Report, tolerance float64, all bool, rep *report.Report) error {
+func compare(ctx context.Context, core *apiclient.Client, ws string, bot botreport.Report, zone *time.Location, tolerance float64, all bool, rep *report.Report) error {
 	var accounts []account
 	if err := get(ctx, core, "/workspaces/"+ws+"/accounts?includeArchived=true", &struct {
 		Items *[]account `json:"items"`
@@ -166,7 +178,7 @@ func compare(ctx context.Context, core *apiclient.Client, ws string, bot botrepo
 		var shared map[string]map[string]float64
 		if sheet.Scope == botreport.Currencies {
 			var err error
-			if shared, err = balances(ctx, core, ws, sheet, ""); err != nil {
+			if shared, err = balances(ctx, core, ws, sheet, "", zone); err != nil {
 				return err
 			}
 		}
@@ -185,7 +197,7 @@ func compare(ctx context.Context, core *apiclient.Client, ws string, bot botrepo
 				}
 				seen[matches[0].ID] = true
 				var err error
-				if figures, err = balances(ctx, core, ws, sheet, matches[0].ID); err != nil {
+				if figures, err = balances(ctx, core, ws, sheet, matches[0].ID, zone); err != nil {
 					return err
 				}
 				currency = cur
@@ -232,12 +244,13 @@ func coreFigure(v *float64) string {
 
 // balances reads Core's series over the sheet's periods, a figure per bucket start and currency. `to` is the
 // last period's last day: Core reads a bucket's balance no later than `to` plus a day.
-func balances(ctx context.Context, core *apiclient.Client, ws string, sheet botreport.Sheet, accountID string) (map[string]map[string]float64, error) {
+func balances(ctx context.Context, core *apiclient.Client, ws string, sheet botreport.Sheet, accountID string, zone *time.Location) (map[string]map[string]float64, error) {
 	q := url.Values{
 		"granularity":     {string(sheet.Granularity)},
 		"from":            {sheet.Starts[0]},
 		"to":              {botreport.LastDay(sheet.Granularity, sheet.Starts[len(sheet.Starts)-1])},
 		"includeArchived": {"true"},
+		"timeZone":        {zone.String()},
 	}
 	if accountID != "" {
 		q.Set("accountIds", accountID)
@@ -278,7 +291,7 @@ func matching(accounts []account, name, currency string) []account {
 	return out
 }
 
-func importInto(ctx context.Context, core, importer *apiclient.Client, label string, mok []byte) (string, error) {
+func importInto(ctx context.Context, core, importer *apiclient.Client, label string, mok []byte, zone *time.Location) (string, error) {
 	resp := core.Do(ctx, http.MethodPost, api+"/workspaces", map[string]any{
 		"workspaceName":   workspaceName(label),
 		"defaultCurrency": "EUR",
@@ -292,7 +305,8 @@ func importInto(ctx context.Context, core, importer *apiclient.Client, label str
 	if err := json.Unmarshal(resp.Body, &w); err != nil {
 		return "", err
 	}
-	resp = importer.Upload(ctx, api+"/workspaces/"+w.ID+"/import", "file", "dump.mok", mok)
+	resp = importer.Upload(ctx, api+"/workspaces/"+w.ID+"/import", "file", "dump.mok", mok,
+		map[string]string{"timeZone": zone.String()})
 	var job struct {
 		Status string `json:"status"`
 	}

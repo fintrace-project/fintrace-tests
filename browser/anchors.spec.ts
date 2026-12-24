@@ -87,7 +87,7 @@ test('a booked difference moved out of its gap says so, and moved back books it 
   const date = dialog.locator('input[type="datetime-local"]')
   const preset = await date.inputValue()
 
-  await date.fill(await localDaysAgo(page, 1))
+  await date.fill((await localDaysAgo(page, 1)).slice(0, 16))
   await expect(dialog.getByRole('status')).toHaveText(/^Not after the previous balance/)
   await date.fill(preset)
   await expect(dialog.getByRole('status')).toHaveCount(0)

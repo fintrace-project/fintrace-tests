@@ -52,7 +52,7 @@ func run() int {
 	dumps := flag.String("dumps", "../dumps", "directory of synthetic dumps, laid out as <format>/<size>/")
 	envFile := flag.String("env-file", "", "KEY=VALUE file for FINTRACE_OAUTH2_ISSUER_URI, FINTRACE_TEST_CLIENT_SECRET and POSTGRES_PASSWORD; the environment wins over it")
 	dsn := flag.String("db", "", "Postgres DSN for the checks behind the API, e.g. postgres://fintrace@127.0.0.1:5432/fintrace; without a password it takes POSTGRES_PASSWORD. Omitted, those checks are skipped")
-	zone := flag.String("tz", envOr("TZ", "Europe/Nicosia"), "zone the business timestamps are written in")
+	zone := flag.String("tz", "America/New_York", "the caller's IANA zone: its times are sent at this zone's offset, and Core and the importer reckon its today in it")
 	logLevel := flag.String("log-level", "warn", "debug shows every call's headers and bodies, info every call")
 	flag.Parse()
 
@@ -127,11 +127,4 @@ func usage(format string, args ...any) int {
 	fmt.Fprintf(os.Stderr, "fintrace-smoke: "+format+"\n\n", args...)
 	flag.Usage()
 	return 2
-}
-
-func envOr(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
