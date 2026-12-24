@@ -159,6 +159,8 @@ test("an import that finished behind Cloudflare's timeout is read as landed", as
       const imported = await page.request.post(`/api/v1/workspaces/${workspace.id}/import`, {
         multipart: {
           file: { name: 'S.mok', mimeType: 'application/octet-stream', buffer: readFileSync(DUMP_S) },
+          // The dump read in the browser's zone, as the web UI sends it
+          timeZone: await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone),
         },
         headers: { Origin: new URL(page.url()).origin },
         timeout: 120_000,

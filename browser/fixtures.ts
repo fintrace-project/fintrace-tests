@@ -31,18 +31,22 @@ export interface OperationItem {
 export class Core {
   private readonly request: APIRequestContext
   private readonly origin: string
+  private readonly zone: string
 
-  constructor(request: APIRequestContext, origin: string) {
+  constructor(request: APIRequestContext, origin: string, zone: string) {
     this.request = request
     this.origin = origin
+    this.zone = zone
   }
 
   get<T>(path: string): Promise<T> {
     return this.call('GET', path)
   }
 
+  // An account's opening balance and an anchor are dated now, in the caller's zone, as the web UI sends it
   post<T>(path: string, data: unknown): Promise<T> {
-    return this.call('POST', path, data)
+    const datedNow = /\/(accounts|balance-anchors)$/.test(path)
+    return this.call('POST', datedNow ? `${path}?timeZone=${encodeURIComponent(this.zone)}` : path, data)
   }
 
   put<T>(path: string, data: unknown): Promise<T> {
@@ -85,7 +89,8 @@ export interface Ledger {
 // anchor dated now, and a back-dated operation before it would not move the balance (§4.6)
 export const test = base.extend<{ core: Core; ledger: Ledger }>({
   core: async ({ page, baseURL }, use) => {
-    await use(new Core(page.request, new URL(baseURL!).origin))
+    const zone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)
+    await use(new Core(page.request, new URL(baseURL!).origin, zone))
   },
   ledger: async ({ core }, use) => {
     const workspace = await core.post<Workspace>('/workspaces', {
@@ -185,12 +190,18 @@ export async function longPress(page: Page, target: Locator): Promise<void> {
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
 }
 
-// A floating `YYYY-MM-DDTHH:mm` in the browser's zone, `days` before now
+// `days` before now in the browser's zone, at the offset that date has there, as Core takes it; its first 16
+// characters are what the date-time input shows
 export function localDaysAgo(page: Page, days: number): Promise<string> {
   return page.evaluate((days) => {
     const date = new Date(Date.now() - days * 86_400_000)
     const pad = (n: number) => String(n).padStart(2, '0')
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`
+    const east = -date.getTimezoneOffset()
+    const offset = `${east < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(east) / 60))}:${pad(Math.abs(east) % 60)}`
+    return (
+      `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+      `T${pad(date.getHours())}:${pad(date.getMinutes())}:00${offset}`
+    )
   }, days)
 }
 
