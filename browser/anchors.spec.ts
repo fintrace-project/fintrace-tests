@@ -1,4 +1,4 @@
-import { expect, localDaysAgo, POSITIVE, test, type OperationItem } from './fixtures.ts'
+import { expect, localDaysAgo, POSITIVE, swipe, test, type OperationItem } from './fixtures.ts'
 
 test('a balance is recorded from the account page, and deleting it brings back the one before', async ({
   page,
@@ -26,10 +26,26 @@ test('a balance is recorded from the account page, and deleting it brings back t
   await expect(page.getByText('Balance recorded')).toHaveCount(2)
   await expect(page.getByRole('button', { name: /^Not accounted for/ })).toContainText('20.00')
 
-  // Only the latest may be deleted (§10.4), so only its row offers it
-  const remove = page.getByRole('button', { name: 'Delete the latest recorded balance' })
+  // On a phone the latest row's figure stays in line with the older one's: a swipe deletes, no button beside it
+  const figures = page.locator('li').getByText(/^€(80|100)\.00$/)
+  await expect(figures).toHaveCount(2)
+  const [latest, older] = await Promise.all([0, 1].map(async (at) => (await figures.nth(at).boundingBox())!))
+  expect(latest.x + latest.width).toBeCloseTo(older.x + older.width, 0)
+
+  // Only the latest may be deleted (§10.4), so only its row offers it; its button is for a pointer alone
+  const remove = page.getByRole('button', { name: 'Delete the latest recorded balance', includeHidden: true })
   await expect(remove).toHaveCount(1)
-  await remove.click()
+  await expect(remove).toBeHidden()
+  const row = page.locator('li').filter({ has: remove })
+
+  // Cancelled, the swiped row comes back
+  await swipe(page, row, 'left')
+  await expect(dialog.getByText('Delete recorded balance?')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(row).toBeInViewport()
+
+  await swipe(page, row, 'left')
   await expect(dialog.getByText('Delete recorded balance?')).toBeVisible()
   // What the deletion leaves: the current balance less the difference the anchor absorbed
   await expect(dialog.locator('dd').last()).toHaveText(/80\.00\D*→\D*100\.00/)
@@ -118,12 +134,16 @@ test('the arrows step through every recorded balance, one with no difference inc
   await expect(page).toHaveURL(/[?&]at=/)
   await expect(marked).toContainText('Balance recorded')
   await expect(page.getByText('Not accounted for')).toHaveCount(0)
-  // The newest anchor, so the one its row offers to delete
-  await expect(marked.getByRole('button', { name: 'Delete the latest recorded balance' })).toBeVisible()
+  // The newest anchor, so the one its row offers to delete: by a swipe on a phone, its button hidden
+  const remove = marked.getByRole('button', {
+    name: 'Delete the latest recorded balance',
+    includeHidden: true,
+  })
+  await expect(remove).toHaveCount(1)
 
   await older.click()
   await expect(marked).toContainText('Balance recorded')
-  await expect(marked.getByRole('button', { name: 'Delete the latest recorded balance' })).toHaveCount(0)
+  await expect(remove).toHaveCount(0)
   // Nothing older than the account's first anchor
   await expect(arrows.getByRole('button', { name: 'Older recorded balance' })).toBeDisabled()
 })

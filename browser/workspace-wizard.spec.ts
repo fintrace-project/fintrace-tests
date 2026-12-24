@@ -226,9 +226,27 @@ test('Import history creates the workspace on Import, and a retry after a refuse
   }
   const nameField = page.getByLabel('Name', { exact: true })
   try {
+    // The form checks names by Core's rule, so no typed name reaches a refusal: the first create is answered with one
+    let refused = false
+    await page.route('**/api/v1/workspaces', async (route) => {
+      if (!refused && route.request().method() === 'POST') {
+        refused = true
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/problem+json',
+          body: JSON.stringify({
+            status: 400,
+            title: 'Bad Request',
+            code: 'VALIDATION_FAILED',
+            errors: [{ field: 'workspaceName', message: 'This name is taken elsewhere' }],
+          }),
+        })
+      } else {
+        await route.continue()
+      }
+    })
     await page.goto('/workspaces/new')
-    // Core refuses a name holding a slash, so the first Import's create is refused
-    await nameField.fill(`${name}/`)
+    await nameField.fill(name)
     await page.getByText('Import history', { exact: true }).click()
     await expect(page.getByText('1 of 5')).toBeVisible()
     await page.getByRole('button', { name: 'Next' }).click()

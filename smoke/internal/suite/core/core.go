@@ -243,8 +243,9 @@ func Run(ctx context.Context, t suite.Target) {
 	r.lifecycle()
 	r.offsets()
 	r.travel()
+	r.names()
 
-	r.Report.Section("14. Clean up")
+	r.Report.Section("15. Clean up")
 	r.code(r.deleteWorkspace(ws, r.versionOf(ws)), 204, "the data workspace is deleted too")
 }
 
@@ -849,6 +850,11 @@ func (r *run) offsets() {
 	r.dbCheck("  occurred_at is a timestamptz", "timestamp with time zone",
 		`SELECT data_type FROM information_schema.columns
 		 WHERE table_name = 't_operations' AND column_name = 'occurred_at'`)
+	// The balance series relies on these: any two offsets differ by at most 36 h
+	for _, table := range []string{"t_operations", "t_balance_anchors"} {
+		r.dbCheck("  "+table+" holds every offset within ±18 h", "CHECK (((occurred_offset >= '-64800'::integer) AND (occurred_offset <= 64800)))",
+			`SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'chk_' || $1 || '_occurred_offset'`, table)
+	}
 
 	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
 		"amount": 5, "occurredAt": time.Now().In(tokyo).Format("2006-01-02T15:04:05"), "kind": "EXPENSE",
@@ -933,6 +939,32 @@ func (r *run) travelFigures(ws string, zone *time.Location, days map[string]floa
 	}
 	r.check("  the EUR balance", balance, -total)
 	r.check("  as of today in "+in, b.AsOf, time.Now().In(zone).Format("2006-01-02"))
+}
+
+// names checks §4.13.2's rule end to end: any visible text up to 60 code points, punctuation and emoji included
+func (r *run) names() {
+	r.Report.Section("14. Names: visible text up to 60 characters")
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{
+		"workspaceName": "Dr. Smith's A/C 🏖️ smoke", "defaultCurrency": "EUR",
+	}), 201, "a workspace named with a full stop, an apostrophe, a solidus and an emoji")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+
+	sixty := strings.Repeat("x", 59) + "😀"
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account(sixty, nil)), 201,
+		"an account named in 60 code points, 61 UTF-16 units")
+	r.check("  its name comes back whole", decode[struct {
+		Name string `json:"name"`
+	}](r).Name, sixty)
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account(sixty+"x", nil)), 400,
+		"61 code points are refused")
+	r.problem("VALIDATION_FAILED")
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("cash\u00A0box", nil)), 400,
+		"a no-break space is refused")
+	r.problem("VALIDATION_FAILED")
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("👨\u200D👩\u200D👧", nil)), 400,
+		"a joined emoji is refused")
+	r.problem("VALIDATION_FAILED")
 }
 
 // callIn calls as a reader in zone rather than the run's
