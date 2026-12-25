@@ -244,8 +244,9 @@ func Run(ctx context.Context, t suite.Target) {
 	r.offsets()
 	r.travel()
 	r.names()
+	r.planned()
 
-	r.Report.Section("15. Clean up")
+	r.Report.Section("16. Clean up")
 	r.code(r.deleteWorkspace(ws, r.versionOf(ws)), 204, "the data workspace is deleted too")
 }
 
@@ -965,6 +966,83 @@ func (r *run) names() {
 	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("👨\u200D👩\u200D👧", nil)), 400,
 		"a joined emoji is refused")
 	r.problem("VALIDATION_FAILED")
+}
+
+// planned checks §4.5.1: an entry dated after today is accepted and counts only once its day comes. That day
+// cannot be waited for here, so a balance asked for at it stands in.
+func (r *run) planned() {
+	r.Report.Section("15. Planned: dated tomorrow, out of today's figures")
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-planned", "defaultCurrency": "EUR"}),
+		201, "workspace created")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("wallet", nil)), 201, "an account created")
+	wallet := decode[entity](r).ID
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("savings", nil)), 201, "another created")
+	savings := decode[entity](r).ID
+
+	now := time.Now().In(r.Zone)
+	day := func(ahead int) string { return now.AddDate(0, 0, ahead).Format("2006-01-02") }
+	spend := func(amount float64, at time.Time, label string) string {
+		r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
+			"amount": amount, "occurredAt": at.Format(time.RFC3339), "kind": "EXPENSE",
+			"accountId": wallet, "categoryId": nil, "comment": "smoke: " + label,
+		}), 201, fmt.Sprintf("%.0f spent %s", amount, label))
+		return decode[entity](r).ID
+	}
+	y, m, d := now.Date()
+	spend(10, time.Date(y, m, d, 23, 59, 59, 0, r.Zone), "at the end of today")
+	planned := spend(500, time.Date(y, m, d+1, 0, 0, 0, 0, r.Zone), "tomorrow")
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/transfers", map[string]any{
+		"occurredAt": time.Date(y, m, d+1, 9, 0, 0, 0, r.Zone).Format(time.RFC3339),
+		"source":     map[string]any{"accountId": wallet, "amount": 30},
+		"target":     map[string]any{"accountId": savings, "amount": 30},
+		"comment":    "smoke: planned",
+	}), 201, "a transfer of 30 planned for tomorrow")
+
+	statistics := "/workspaces/" + ws + "/statistics"
+	r.code(r.call(http.MethodGet, statistics+"/balances/accounts", nil), 200, "today's balances read")
+	today := decode[accountBalances](r).Balances
+	r.check("  wallet holds today's operation alone", balanceOf(today, wallet), -10.0)
+	r.check("  savings has not received the transfer", balanceOf(today, savings), 0.0)
+	r.code(r.call(http.MethodGet, statistics+"/balances/accounts?asOf="+day(1), nil), 200, "tomorrow's balances read")
+	tomorrow := decode[accountBalances](r).Balances
+	r.check("  wallet has the planned operation and transfer", balanceOf(tomorrow, wallet), -540.0)
+	r.check("  savings has the transfer", balanceOf(tomorrow, savings), 30.0)
+
+	period := "from=" + day(0) + "&to=" + day(1)
+	r.code(r.call(http.MethodGet, statistics+"/cashflow?granularity=DAY&"+period, nil), 200, "cashflow up to tomorrow read")
+	flow := decode[cashflow](r)
+	r.check("  its bounds are as asked", flow.To, day(1))
+	r.check("  its expense stops at today", figure(flow.Totals.Expense, "EUR"), 10.0)
+	r.code(r.call(http.MethodGet, statistics+"/categories/top?kind=EXPENSE&limit=5&"+period, nil), 200, "top categories read")
+	r.check("  their total stops at today", figure(decode[topCategories](r).Total, "EUR"), 10.0)
+	r.code(r.call(http.MethodGet, statistics+"/balances/series?granularity=DAY&"+period, nil), 200, "the balance series read")
+	series := decode[balanceSeries](r)
+	r.check("  tomorrow's bucket stays at today's balance",
+		len(series.Buckets) == 2 && len(series.Buckets[1].Balance.ByCurrency) == 1 &&
+			series.Buckets[1].Balance.ByCurrency[0].Total == -10, true)
+
+	r.code(r.call(http.MethodGet, statistics+"/cashflow?granularity=DAY&from="+day(1)+"&to="+day(3), nil), 200,
+		"a period wholly after today is answered")
+	r.check("  with nothing spent", figure(decode[cashflow](r).Totals.Expense, "EUR"), 0.0)
+
+	r.code(r.call(http.MethodPut, "/workspaces/"+ws+"/operations/"+planned, map[string]any{
+		"amount": 500, "occurredAt": now.AddDate(0, 0, -1).Format(time.RFC3339), "kind": "EXPENSE",
+		"accountId": wallet, "categoryId": r.othersOf(ws), "comment": nil,
+	}), 200, "the planned operation moved to yesterday")
+	r.code(r.call(http.MethodGet, statistics+"/balances/accounts", nil), 200, "today's balances read again")
+	r.check("  wallet counts it at once", balanceOf(decode[accountBalances](r).Balances, wallet), -510.0)
+}
+
+func (r *run) othersOf(ws string) string {
+	r.call(http.MethodGet, "/workspaces/"+ws+"/categories", nil)
+	for _, c := range decode[wholeList[category]](r).Items {
+		if c.SystemCode != nil && *c.SystemCode == "EXPENSE_OTHERS" {
+			return c.ID
+		}
+	}
+	return ""
 }
 
 // callIn calls as a reader in zone rather than the run's
