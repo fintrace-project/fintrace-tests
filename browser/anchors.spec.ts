@@ -43,7 +43,8 @@ test('a balance is recorded from the account page, and deleting it brings back t
   await expect(dialog.getByText('Delete recorded balance?')).toBeVisible()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toBeHidden()
-  await expect(row).toBeInViewport()
+  // The figure, not the li, which stays put while its content slides: a touch before it is back misses the row
+  await expect.poll(async () => (await figures.first().boundingBox())!.x).toBeCloseTo(latest.x, 0)
 
   await swipe(page, row, 'left')
   await expect(dialog.getByText('Delete recorded balance?')).toBeVisible()
