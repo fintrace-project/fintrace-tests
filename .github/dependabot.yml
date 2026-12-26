@@ -1,0 +1,28 @@
+# A major version is a decision, not a weekly bump. The actions' majors are let through: they are pinned
+# by major, so there is no other update
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /smoke
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    ignore:
+      - dependency-name: "*"
+        update-types: [ "version-update:semver-major" ]
+  - package-ecosystem: npm
+    directory: /browser
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
+    ignore:
+      - dependency-name: "*"
+        update-types: [ "version-update:semver-major" ]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: chore
