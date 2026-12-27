@@ -103,7 +103,7 @@ To check formatting and types without installing Node:
 
 ```bash
 docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/browser":/w -w /w \
-  mcr.microsoft.com/playwright:v1.64.1-noble bash -c 'npm ci && npm run format:check && npm run typecheck'
+  mcr.microsoft.com/playwright:v1.66.1-noble bash -c 'npm ci && npm run format:check && npm run typecheck'
 ```
 
 The image's version must match `@playwright/test` in `browser/package.json`.
