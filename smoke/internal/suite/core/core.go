@@ -676,6 +676,12 @@ func (r *run) feeds(ws, cash, card, food string) {
 
 	r.walk("the workspace's feed", feed)
 	r.walk("cash's feed", cashFeed)
+
+	for label, f := range map[string]string{"the workspace's feed": feed, "cash's feed": cashFeed} {
+		r.code(r.call(http.MethodGet, f+"?size=1000", nil), 200, label+": a page of 1000 is allowed")
+		r.code(r.call(http.MethodGet, f+"?size=1001", nil), 400, label+": 1001 is refused")
+		r.problem("VALIDATION_FAILED")
+	}
 }
 
 // walk pages one item older and back, so a cursor is proved by the request it comes back in.
