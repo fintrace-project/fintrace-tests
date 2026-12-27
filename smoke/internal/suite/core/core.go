@@ -13,6 +13,7 @@ import (
 
 	"github.com/fintrace-project/fintrace-tests/smoke/internal/apiclient"
 	"github.com/fintrace-project/fintrace-tests/smoke/internal/suite"
+	"github.com/google/uuid"
 )
 
 const api = "/api/v1"
@@ -62,6 +63,8 @@ type transfer struct {
 }
 
 type anchor struct {
+	ID         string   `json:"id"`
+	OccurredAt string   `json:"occurredAt"`
 	Difference *float64 `json:"difference"`
 }
 
@@ -245,8 +248,9 @@ func Run(ctx context.Context, t suite.Target) {
 	r.travel()
 	r.names()
 	r.planned()
+	r.offline()
 
-	r.Report.Section("16. Clean up")
+	r.Report.Section("17. Clean up")
 	r.code(r.deleteWorkspace(ws, r.versionOf(ws)), 204, "the data workspace is deleted too")
 }
 
@@ -1041,6 +1045,105 @@ func (r *run) planned() {
 	r.check("  wallet counts it at once", balanceOf(decode[accountBalances](r).Balances, wallet), -510.0)
 }
 
+// offline sends what the phone app replays (§3.7): each create under an id of the caller's, answered ID_TAKEN when
+// repeated, and a balance dated when it was entered, not when it arrives.
+func (r *run) offline() {
+	r.Report.Section("16. The caller's ids and times: creates replayed from a phone")
+	tokyo, err := time.LoadLocation("Asia/Tokyo")
+	if err != nil {
+		r.check("Asia/Tokyo loads", err, nil)
+		return
+	}
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-offline", "defaultCurrency": "EUR"}),
+		201, "workspace created")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+	path := "/workspaces/" + ws
+	start := time.Now().In(tokyo).Truncate(time.Second)
+	ago := func(hours int) string { return start.Add(-time.Duration(hours) * time.Hour).Format(time.RFC3339) }
+
+	create := func(what, path string, body map[string]any, key string) string {
+		id := uuid.Must(uuid.NewV7()).String()
+		body[key] = id
+		r.code(r.send(http.MethodPost, path, body), 201, what+" created under the caller's id, with no timeZone")
+		r.check("  the id is the one sent", decode[entity](r).ID, id)
+		r.code(r.send(http.MethodPost, path, body), 409, "  the same request again is refused")
+		r.problem("ID_TAKEN")
+		return id
+	}
+	cash := create("an account with a balance of 100", path+"/accounts", map[string]any{
+		"name": "cash", "currency": "EUR", "initialBalance": 100, "initialBalanceAt": ago(5),
+	}, "id")
+	card := create("an account without a balance", path+"/accounts", map[string]any{"name": "card", "currency": "EUR"}, "id")
+	r.call(http.MethodGet, path+"/categories", nil)
+	var root string
+	for _, c := range decode[wholeList[category]](r).Items {
+		if c.SystemCode != nil && *c.SystemCode == "EXPENSE_ROOT" {
+			root = c.ID
+		}
+	}
+	food := create("a category", path+"/categories", map[string]any{"name": "food", "parentId": root}, "id")
+	create("an expense of 30 an hour ago", path+"/operations", map[string]any{
+		"amount": 30, "occurredAt": ago(1), "kind": "EXPENSE", "accountId": cash, "categoryId": food,
+	}, "id")
+	create("a transfer of 5 an hour ago", path+"/transfers", map[string]any{
+		"occurredAt": ago(1),
+		"source":     map[string]any{"accountId": cash, "amount": 5},
+		"target":     map[string]any{"accountId": card, "amount": 5},
+	}, "transferId")
+	anchors := path + "/accounts/" + cash + "/balance-anchors"
+	create("a balance of 80 recorded two hours ago", anchors, map[string]any{"value": 80, "occurredAt": ago(2)}, "id")
+
+	r.code(r.call(http.MethodGet, anchors, nil), 200, "cash's anchors listed")
+	if listed := decode[wholeList[anchor]](r).Items; r.Report.Equal("  there are two", len(listed), 2, r.last.Body) {
+		r.check("  the balance keeps the time and offset sent", sameMoment(listed[0].OccurredAt, ago(2)), true)
+		r.check("  and so does the initial one", sameMoment(listed[1].OccurredAt, ago(5)), true)
+	}
+	// Tokyo's day can be ahead of the run's, whose today would then leave these out as planned
+	r.code(r.call(http.MethodGet, path+"/statistics/balances/accounts?asOf="+start.AddDate(0, 0, 1).Format("2006-01-02"), nil),
+		200, "balances read")
+	balances := decode[accountBalances](r).Balances
+	r.check("  cash = 80 - 30 - 5: what followed the balance still counts", balanceOf(balances, cash), 45.0)
+	r.check("  card = 5, the transfer counted once", balanceOf(balances, card), 5.0)
+	for table, want := range map[string]int64{"t_accounts": 2, "t_balance_anchors": 2, "t_operations": 3} {
+		r.dbCheck("  no repeat left a row in "+table, want, "SELECT count(*) FROM "+table+" WHERE workspace_id = $1", ws)
+	}
+
+	refused := func(label, path string, body map[string]any, code int, problemCode, field string) {
+		r.code(r.send(http.MethodPost, path, body), code, label+" is refused")
+		r.problem(problemCode)
+		if field != "" {
+			errs := decode[problem](r).Errors
+			r.check("  naming "+field, len(errs) > 0 && errs[0].Field == field, true)
+		}
+	}
+	future := time.Now().Add(time.Hour).Format(time.RFC3339)
+	refused("a balance with neither a time nor a zone", anchors, map[string]any{"value": 1}, 400, "VALIDATION_FAILED", "timeZone")
+	refused("a balance an hour ahead", anchors, map[string]any{"value": 1, "occurredAt": future}, 400, "VALIDATION_FAILED", "occurredAt")
+	refused("a balance older than the newest", anchors, map[string]any{"value": 1, "occurredAt": ago(3)}, 409, "ANCHOR_ORDER", "")
+	refused("an initial balance with neither", path+"/accounts",
+		map[string]any{"name": "other", "currency": "EUR", "initialBalance": 1}, 400, "VALIDATION_FAILED", "timeZone")
+	refused("an initial balance an hour ahead", path+"/accounts",
+		map[string]any{"name": "other", "currency": "EUR", "initialBalance": 1, "initialBalanceAt": future},
+		400, "VALIDATION_FAILED", "initialBalanceAt")
+	refused("the time of a balance not sent", path+"/accounts",
+		map[string]any{"name": "other", "currency": "EUR", "initialBalanceAt": ago(1)}, 400, "VALIDATION_FAILED", "initialBalance")
+	refused("an id that is not a UUIDv7", path+"/accounts",
+		map[string]any{"id": uuid.NewString(), "name": "other", "currency": "EUR"}, 400, "VALIDATION_FAILED", "id")
+}
+
+// sameMoment compares the instant and the offset, however many decimals the seconds carry
+func sameMoment(got, sent string) bool {
+	g, gotErr := time.Parse(time.RFC3339Nano, got)
+	s, sentErr := time.Parse(time.RFC3339Nano, sent)
+	if gotErr != nil || sentErr != nil {
+		return false
+	}
+	_, gotOffset := g.Zone()
+	_, sentOffset := s.Zone()
+	return g.Equal(s) && gotOffset == sentOffset
+}
+
 func (r *run) othersOf(ws string) string {
 	r.call(http.MethodGet, "/workspaces/"+ws+"/categories", nil)
 	for _, c := range decode[wholeList[category]](r).Items {
@@ -1062,6 +1165,12 @@ func (r *run) callIn(zone *time.Location, method, path string, body any) apiclie
 
 func (r *run) call(method, path string, body any) apiclient.Response {
 	r.last = r.Client.Do(r.ctx, method, api+suite.WithTimeZone(method, path, r.Zone), body)
+	return r.last
+}
+
+// send goes straight through the client: call would add the zone
+func (r *run) send(method, path string, body any) apiclient.Response {
+	r.last = r.Client.Do(r.ctx, method, api+path, body)
 	return r.last
 }
 
