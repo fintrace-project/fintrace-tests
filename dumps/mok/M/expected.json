@@ -1,0 +1,53 @@
+{
+  "size": "M",
+  "seed": 20240101,
+  "rows": 1519,
+  "accounts": [
+    {
+      "uid": 1,
+      "name": "Cash",
+      "currency": "EUR",
+      "archived": false,
+      "balance": -634.57
+    },
+    {
+      "uid": 2,
+      "name": "Card",
+      "currency": "EUR",
+      "archived": false,
+      "balance": 48300.65
+    },
+    {
+      "uid": 3,
+      "name": "Savings",
+      "currency": "USD",
+      "archived": false,
+      "balance": -4070.2
+    },
+    {
+      "uid": 4,
+      "name": "Dinar wallet",
+      "currency": "RSD",
+      "archived": false,
+      "balance": -38476.93
+    },
+    {
+      "uid": 5,
+      "name": "Travel card",
+      "currency": "EUR",
+      "archived": true,
+      "balance": 0
+    },
+    {
+      "uid": 5,
+      "name": "New card",
+      "currency": "EUR",
+      "archived": false,
+      "balance": -6767.28
+    }
+  ],
+  "categories": 14,
+  "operations": 742,
+  "transfers": 91,
+  "diagnostics": 2
+}

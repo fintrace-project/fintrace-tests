@@ -111,7 +111,8 @@ The image's version must match `@playwright/test` in `browser/package.json`.
 
 ## Test data
 
-`dumps/mok/S` is a synthetic export of the MOK app, with the state Core should reach after importing it.
+`dumps/mok/` holds synthetic exports of the MOK app in three sizes, S (6 months), M (1 year) and L (5 years), each
+with the state Core should reach after importing it.
 [`dumps/mok/README.md`](dumps/mok/README.md) explains how it was made and checked.
 
 ## Licence
