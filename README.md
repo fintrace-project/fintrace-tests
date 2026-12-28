@@ -8,6 +8,7 @@ that needs only one service lives in that service's repository.
 | [`smoke/`](smoke) | API checks against each service, in Go |
 | [`browser/`](browser) | User journeys through the web UI, with Playwright |
 | [`dumps/`](dumps) | Synthetic data to import; never real financial history |
+| [`dumpgen/`](dumpgen) | `fintrace-dumpgen`, which writes those dumps, in Go |
 
 ## Quick start
 
