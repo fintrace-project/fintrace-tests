@@ -15,6 +15,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// ImporterLimit is the largest file the importer takes; the XXXL dump is over it.
+const ImporterLimit = 50 << 20
+
 // Expected is the state Core should end in after importing the dump; its shape is the same for every format.
 type Expected struct {
 	Size        string    `json:"size"`

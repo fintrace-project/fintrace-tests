@@ -1,4 +1,4 @@
-// Package bff is fintrace-bff's smoke suite: the edge's own answers, and S taken end to end through
+// Package bff is fintrace-bff's smoke suite: the edge's own answers, and a synthetic dump taken end to end through
 // it — uploaded, every balance read back, and a first entry recorded — with fintrace-test's token on
 // the Bearer path, the one way through the BFF without a browser.
 package bff
@@ -79,7 +79,7 @@ type run struct {
 	deleted map[string]bool
 }
 
-// Run checks the edge and takes S through it. Every workspace it creates is deleted before it
+// Run checks the edge and takes the dump through it. Every workspace it creates is deleted before it
 // returns, whether or not the checks passed.
 func Run(ctx context.Context, t suite.Target) {
 	r := &run{Target: t, ctx: ctx, deleted: map[string]bool{}}
@@ -90,9 +90,11 @@ func Run(ctx context.Context, t suite.Target) {
 	r.routing()
 	r.coreThroughTheEdge()
 	r.csrf()
-	s, ok := r.loadDump(filepath.Join(r.Dumps, "mok", "S"))
-	if ok {
-		if ws := r.importS(s); ws != "" {
+	s, ok := r.loadDump(filepath.Join(r.Dumps, "mok", r.DumpSize))
+	if ok && len(s.SQLite) > dump.ImporterLimit {
+		r.tooLarge(s)
+	} else if ok {
+		if ws := r.importDump(s); ws != "" {
 			accounts := r.balances(ws, s.Expected)
 			r.feeds(ws, accounts)
 			r.firstEntry(ws, accounts)
@@ -188,25 +190,34 @@ func (r *run) csrf() {
 }
 
 func (r *run) loadDump(dir string) (dump.Dump, bool) {
-	r.Report.Section("5. S end to end: uploaded through the BFF")
+	r.Report.Section("5. " + r.DumpSize + " end to end: uploaded through the BFF")
 	s, err := dump.Load(dir)
 	if err != nil {
-		r.Report.Equal("S loads from "+dir, err, "loaded", nil)
+		r.Report.Equal(r.DumpSize+" loads from "+dir, err, "loaded", nil)
 		return dump.Dump{}, false
 	}
-	r.Report.Equal("S loads from "+dir, "loaded", "loaded", nil)
+	r.Report.Equal(r.DumpSize+" loads from "+dir, "loaded", "loaded", nil)
 	r.Report.Info("seed %d, %d rows, %d bytes as SQLite", s.Expected.Seed, s.Expected.Rows, len(s.SQLite))
 	return s, true
 }
 
-func (r *run) importS(s dump.Dump) string {
+func (r *run) tooLarge(s dump.Dump) {
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-bff-import", "defaultCurrency": "EUR"}),
+		201, "a NEW workspace created")
+	w := decode[workspace](r)
+	r.track(w.ID)
+	r.problem(r.upload(w.ID, s.SQLite), 413, "UPLOAD_TOO_LARGE", r.DumpSize+" refused by the BFF")
+	r.check("the workspace is still NEW", r.statusOf(w.ID), "NEW")
+}
+
+func (r *run) importDump(s dump.Dump) string {
 	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-bff-import", "defaultCurrency": "EUR"}),
 		201, "a NEW workspace created")
 	w := decode[workspace](r)
 	r.track(w.ID)
 	r.check("starts NEW", w.Status, "NEW")
 
-	r.code(r.upload(w.ID, s.SQLite), 200, "S uploaded through the BFF to the importer")
+	r.code(r.upload(w.ID, s.SQLite), 200, r.DumpSize+" uploaded through the BFF to the importer")
 	j := decode[job](r)
 	want := s.Expected
 	r.check("the job SUCCEEDED", j.Status, "SUCCEEDED")
@@ -221,15 +232,15 @@ func (r *run) importS(s dump.Dump) string {
 }
 
 func (r *run) balances(ws string, want dump.Expected) []account {
-	r.Report.Section("6. S end to end: every balance read back through the BFF")
+	r.Report.Section("6. " + r.DumpSize + " end to end: every balance read back through the BFF")
 	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/accounts?includeArchived=true", nil), 200, "accounts listed")
 	accounts := decode[struct {
 		Items []account `json:"items"`
 	}](r).Items
-	r.check("as many accounts as S expects", len(accounts), len(want.Accounts))
+	r.check("as many accounts as "+r.DumpSize+" expects", len(accounts), len(want.Accounts))
 	balances := r.readBalances(ws)
 
-	// Matched by name: S reuses a source uid, and Core's ids are the importer's own.
+	// Matched by name: a dump reuses a source uid, and Core's ids are the importer's own.
 	for _, w := range want.Accounts {
 		a, ok := byName(accounts, w.Name)
 		if !ok {
@@ -261,7 +272,7 @@ func (r *run) balances(ws string, want dump.Expected) []account {
 		"currency totals read in USD")
 	r.converted("into USD", decode[currencyTotals](r), "USD")
 
-	// The cashflow through the edge too: S's whole history by month, a count per currency the accounts hold
+	// The cashflow through the edge too: the dump's whole history by month, a count per currency the accounts hold
 	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/cashflow?granularity=MONTH&includeArchived=true", nil),
 		200, "monthly cashflow read")
 	flow := decode[struct {
@@ -272,10 +283,10 @@ func (r *run) balances(ws string, want dump.Expected) []account {
 			} `json:"count"`
 		} `json:"totals"`
 	}](r)
-	r.check("a bucket per month of S's history", len(flow.Buckets) > 0, true)
+	r.check("a bucket per month of "+r.DumpSize+"'s history", len(flow.Buckets) > 0, true)
 	r.check("a count per currency the accounts hold", len(flow.Totals.Count), len(sums))
 
-	// The breakdown through the edge: S's whole history's expenses, each row a category with a figure
+	// The breakdown through the edge: the dump's whole history's expenses, each row a category with a figure
 	r.code(r.call(http.MethodGet,
 		"/workspaces/"+ws+"/statistics/categories/totals?kind=EXPENSE&includeArchived=true", nil),
 		200, "expense totals per category read")
@@ -287,14 +298,14 @@ func (r *run) balances(ws string, want dump.Expected) []account {
 			} `json:"total"`
 		} `json:"rows"`
 	}](r).Rows
-	r.check("a row per category S spent in", len(rows) > 0, true)
+	r.check("a row per category "+r.DumpSize+" spent in", len(rows) > 0, true)
 	complete := true
 	for _, row := range rows {
 		complete = complete && row.CategoryID != "" && len(row.Total.ByCurrency) > 0
 	}
 	r.check("every row names its category and a figure", complete, true)
 
-	// The month card's breakdown through the edge, over S's whole history: in each currency the accounts hold, at
+	// The month card's breakdown through the edge, over the dump's whole history: in each currency the accounts hold, at
 	// most three rows, largest first, and the rows and other adding up to the branch's total
 	currencies := make([]string, 0, len(sums))
 	for c := range sums {
@@ -375,7 +386,7 @@ func (r *run) converted(label string, read currencyTotals, target string) {
 // The user's first entry after the import: an expense moves its account's balance by exactly its
 // amount, and no other.
 func (r *run) feeds(ws string, accounts []account) {
-	r.Report.Section("6b. S end to end: both feeds through the BFF")
+	r.Report.Section("6b. " + r.DumpSize + " end to end: both feeds through the BFF")
 	r.walk("the workspace's feed", "/workspaces/"+ws+"/feed")
 	if len(accounts) == 0 {
 		r.check("an account to read the feed of", "none", "one")
@@ -411,7 +422,7 @@ func cursorOf(p feedPage) string {
 }
 
 func (r *run) firstEntry(ws string, accounts []account) {
-	r.Report.Section("7. S end to end: a first entry after the import")
+	r.Report.Section("7. " + r.DumpSize + " end to end: a first entry after the import")
 	var target account
 	for _, a := range accounts {
 		if !a.Archived {
@@ -445,7 +456,7 @@ func (r *run) firstEntry(ws string, accounts []account) {
 }
 
 func (r *run) reimport(ws string, s dump.Dump) {
-	r.Report.Section("8. S end to end: the importer's refusal passes through unchanged")
+	r.Report.Section("8. " + r.DumpSize + " end to end: the importer's refusal passes through unchanged")
 	r.problem(r.upload(ws, s.SQLite), 409, "WORKSPACE_NOT_IMPORTABLE", "importing again into the now ACTIVE workspace")
 }
 

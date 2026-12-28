@@ -50,6 +50,7 @@ func run() int {
 	publicOrigin := flag.String("public-origin", "", "the origin the application answers as (BFF_PUBLIC_ORIGIN), when it is not --url — a deployed BFF reached over the LAN; defaults to --url")
 	coreURL := flag.String("core-url", "http://localhost:8080", "fintrace-core's base URL, for a suite that sets up or reads back through it")
 	dumps := flag.String("dumps", "../dumps", "directory of synthetic dumps, laid out as <format>/<size>/")
+	dumpSize := flag.String("dump-size", "S", "the synthetic dump the importer's and the BFF's suites import: S, M, L, XL, XXL or XXXL, the last to be refused as too large")
 	envFile := flag.String("env-file", "", "KEY=VALUE file for FINTRACE_OAUTH2_ISSUER_URI, FINTRACE_TEST_CLIENT_SECRET and POSTGRES_PASSWORD; the environment wins over it")
 	dsn := flag.String("db", "", "Postgres DSN for the checks behind the API, e.g. postgres://fintrace@127.0.0.1:5432/fintrace; without a password it takes POSTGRES_PASSWORD. Omitted, those checks are skipped")
 	zone := flag.String("tz", "America/New_York", "the caller's IANA zone: its times are sent at this zone's offset, and Core and the importer reckon its today in it")
@@ -65,6 +66,9 @@ func run() int {
 	target, ok := suites[*appName]
 	if !ok {
 		return usage("--app must be one of: %s", strings.Join(apps, ", "))
+	}
+	if !slices.Contains([]string{"S", "M", "L", "XL", "XXL", "XXXL"}, *dumpSize) {
+		return usage("--dump-size must be S, M, L, XL, XXL or XXXL")
 	}
 	if *url == "" {
 		*url = target.url
@@ -115,6 +119,7 @@ func run() int {
 		Report:       rep,
 		Zone:         loc,
 		Dumps:        *dumps,
+		DumpSize:     *dumpSize,
 		Issuer:       issuer,
 	})
 	if !rep.Summary() {

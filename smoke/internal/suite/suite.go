@@ -24,6 +24,7 @@ type Target struct {
 	Report       *report.Report
 	Zone         *time.Location
 	Dumps        string
+	DumpSize     string
 	Issuer       string
 }
 

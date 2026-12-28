@@ -1,4 +1,4 @@
-// Package mokimporter is fintrace-mok-importer's smoke suite: the synthetic S dump uploaded to the
+// Package mokimporter is fintrace-mok-importer's smoke suite: a synthetic dump uploaded to the
 // importer, and every account's balance read back from Core.
 package mokimporter
 
@@ -58,19 +58,23 @@ type run struct {
 	deleted   bool
 }
 
-// Run imports S into a fresh workspace and checks Core ends in the state S's expected.json describes.
+// Run imports the dump into a fresh workspace and checks Core ends in the state its expected.json describes.
 // The workspace is deleted before it returns, whether or not the checks passed.
 func Run(ctx context.Context, t suite.Target) {
 	r := &run{Target: t, ctx: ctx}
 	defer r.cleanUp()
 
 	r.authentication()
-	s, ok := r.loadDump(filepath.Join(r.Dumps, "mok", "S"))
+	s, ok := r.loadDump(filepath.Join(r.Dumps, "mok", r.DumpSize))
 	if !ok {
 		return
 	}
 	ws := r.createWorkspace()
 	if ws == "" {
+		return
+	}
+	if len(s.SQLite) > dump.ImporterLimit {
+		r.tooLarge(ws, s)
 		return
 	}
 	r.importDump(ws, s)
@@ -91,13 +95,13 @@ func (r *run) authentication() {
 }
 
 func (r *run) loadDump(dir string) (dump.Dump, bool) {
-	r.Report.Section("1. The S dump")
+	r.Report.Section("1. The " + r.DumpSize + " dump")
 	s, err := dump.Load(dir)
 	if err != nil {
-		r.Report.Equal("S loads from "+dir, err, "loaded", nil)
+		r.Report.Equal(r.DumpSize+" loads from "+dir, err, "loaded", nil)
 		return dump.Dump{}, false
 	}
-	r.Report.Equal("S loads from "+dir, "loaded", "loaded", nil)
+	r.Report.Equal(r.DumpSize+" loads from "+dir, "loaded", "loaded", nil)
 	r.Report.Info("seed %d, %d rows, %d bytes as SQLite", s.Expected.Seed, s.Expected.Rows, len(s.SQLite))
 	return s, true
 }
@@ -112,9 +116,15 @@ func (r *run) createWorkspace() string {
 	return w.ID
 }
 
+func (r *run) tooLarge(ws string, s dump.Dump) {
+	r.Report.Section("3. " + r.DumpSize + " is over the importer's limit")
+	r.problem(r.upload(ws, s.SQLite), 413, "DUMP_TOO_LARGE", r.DumpSize+" refused")
+	r.check("the workspace is still NEW", r.statusOf(ws), "NEW")
+}
+
 func (r *run) importDump(ws string, s dump.Dump) {
-	r.Report.Section("3. Upload S to the importer")
-	r.code(r.upload(ws, s.SQLite), 200, "S imported")
+	r.Report.Section("3. Upload " + r.DumpSize + " to the importer")
+	r.code(r.upload(ws, s.SQLite), 200, r.DumpSize+" imported")
 	j := decode[job](r)
 	want := s.Expected
 	r.check("the job SUCCEEDED", j.Status, "SUCCEEDED")
@@ -131,18 +141,18 @@ func (r *run) importDump(ws string, s dump.Dump) {
 }
 
 func (r *run) balances(ws string, want dump.Expected) {
-	r.Report.Section("5. Every account's balance equals S's expected one")
+	r.Report.Section("5. Every account's balance equals " + r.DumpSize + "'s expected one")
 	r.code(r.core(http.MethodGet, "/workspaces/"+ws+"/accounts?includeArchived=true", nil), 200, "accounts listed")
 	accounts := decode[struct {
 		Items []account `json:"items"`
 	}](r).Items
-	r.check("as many accounts as S expects", len(accounts), len(want.Accounts))
+	r.check("as many accounts as "+r.DumpSize+" expects", len(accounts), len(want.Accounts))
 	r.code(r.core(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/accounts?includeArchived=true", nil), 200, "balances read")
 	balances := decode[struct {
 		Balances []balance `json:"balances"`
 	}](r).Balances
 
-	// Matched by name: S reuses a source uid, and Core's ids are the importer's own.
+	// Matched by name: a dump reuses a source uid, and Core's ids are the importer's own.
 	for _, w := range want.Accounts {
 		a, ok := byName(accounts, w.Name)
 		if !ok {

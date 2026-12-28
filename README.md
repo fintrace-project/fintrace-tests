@@ -50,6 +50,7 @@ go run ./cmd/fintrace-smoke --app fintrace-core --env-file ../../infra/.env \
 | `--url` | the app's local port | Its address: Core 8080, the importer 8090, the BFF 8100 |
 | `--core-url` | `http://localhost:8080` | Core, for suites that also read through it |
 | `--dumps` | `../dumps` | The synthetic dumps |
+| `--dump-size` | `S` | The dump the importer's and the BFF's suites import: `S`, `M`, `L`, `XL`, `XXL` or `XXXL`, the last to be refused |
 | `--env-file` | none | A `KEY=VALUE` file; variables already set win over it |
 | `--db` | none | PostgreSQL address for the checks behind the API; without it they are skipped |
 | `--public-origin` | same as `--url` | The BFF's `BFF_PUBLIC_ORIGIN`, when you reach it at another address |
