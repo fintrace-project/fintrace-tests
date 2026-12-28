@@ -9,7 +9,11 @@ import (
 	"mime/multipart"
 	"net/http"
 	"strings"
+	"time"
 )
+
+// Past the importer's own 240 s wait for Core, so a slow import fails with the importer's answer.
+const uploadTimeout = 5 * time.Minute
 
 type Response struct {
 	Code   int
@@ -107,7 +111,9 @@ func (c *Client) Upload(ctx context.Context, path, field, filename string, conte
 		return Response{Body: []byte(err.Error())}
 	}
 	req.Header.Set("Content-Type", w.FormDataContentType())
-	return c.send(req)
+	hc := *c.hc
+	hc.Timeout = uploadTimeout
+	return (&Client{base: c.base, token: c.token, hc: &hc, header: c.header}).send(req)
 }
 
 func (c *Client) send(req *http.Request) Response {

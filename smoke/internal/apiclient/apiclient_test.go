@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestUploadSendsOneFilePartAndItsFieldsWithTheToken(t *testing.T) {
@@ -76,5 +77,24 @@ func TestNoRedirectsAnswersTheRedirect(t *testing.T) {
 	}
 	if got := client.Do(context.Background(), http.MethodGet, "/login", nil); got.Code != http.StatusTeapot {
 		t.Errorf("the original client = %d, want it still following redirects", got.Code)
+	}
+}
+
+func TestUploadOutlastsTheClientsTimeoutAndOtherCallsDoNot(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	hc := srv.Client()
+	hc.Timeout = 50 * time.Millisecond
+	c := New(srv.URL, "t0ken", hc)
+
+	if resp := c.Upload(context.Background(), "/import", "file", "dump.mok", []byte("x"), nil); resp.Code != http.StatusOK {
+		t.Errorf("upload: code = %d, body %s", resp.Code, resp.Body)
+	}
+	if resp := c.Do(context.Background(), http.MethodGet, "/", nil); resp.Code != 0 {
+		t.Errorf("a plain call after an upload: code = %d, want a timeout", resp.Code)
 	}
 }
