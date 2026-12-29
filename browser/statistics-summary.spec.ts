@@ -352,10 +352,12 @@ test('the income and expenses panel follows the period and the account', async (
 })
 
 // The tooltip's figure, inside the balance panel, where ECharts puts it: the axes there are drawn on the canvas,
-// and the period summary's amounts are outside it
+// and the panel's own change, a figure too, is outside the chart's element
 const tooltipFigure = (page: Page) =>
   page
     .locator('section', { has: balanceIn(page, 'EUR') })
+    // ECharts adds the tooltip beside the canvas's wrapper
+    .locator('div:has(> canvas) ~ div')
     .getByText(/€\d/)
     .filter({ visible: true })
 
