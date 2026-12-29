@@ -105,19 +105,30 @@ type counts []struct {
 	Count    int64  `json:"count"`
 }
 
+type ratios []struct {
+	Currency string  `json:"currency"`
+	Ratio    float64 `json:"ratio"`
+}
+
 type cashflow struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
 	Buckets []struct {
-		Start   string  `json:"start"`
-		Income  amounts `json:"income"`
-		Expense amounts `json:"expense"`
-		Net     amounts `json:"net"`
-		Count   counts  `json:"count"`
+		Start             string   `json:"start"`
+		Income            amounts  `json:"income"`
+		Expense           amounts  `json:"expense"`
+		Net               amounts  `json:"net"`
+		Count             counts   `json:"count"`
+		NetRatio          ratios   `json:"netRatio"`
+		ConvertedNetRatio *float64 `json:"convertedNetRatio"`
 	} `json:"buckets"`
 	Totals struct {
-		Expense amounts `json:"expense"`
-		Count   counts  `json:"count"`
+		Expense               amounts  `json:"expense"`
+		Count                 counts   `json:"count"`
+		ExpenseRatio          ratios   `json:"expenseRatio"`
+		NetRatio              ratios   `json:"netRatio"`
+		ConvertedExpenseRatio *float64 `json:"convertedExpenseRatio"`
+		ConvertedNetRatio     *float64 `json:"convertedNetRatio"`
 	} `json:"totals"`
 }
 
@@ -249,8 +260,9 @@ func Run(ctx context.Context, t suite.Target) {
 	r.names()
 	r.planned()
 	r.offline()
+	r.ratios()
 
-	r.Report.Section("17. Clean up")
+	r.Report.Section("18. Clean up")
 	r.code(r.deleteWorkspace(ws, r.versionOf(ws)), 204, "the data workspace is deleted too")
 }
 
@@ -269,6 +281,9 @@ func (r *run) authentication() {
 	p := decode[profile](r)
 	r.check("the profile names the same user", p.ID, id)
 	r.check("its username is the token's preferred_username", p.Username, r.Token.PreferredUsername)
+	r.dbCheck("a username holds Keycloak's 255 characters", true,
+		`SELECT character_maximum_length = 255 FROM information_schema.columns
+		 WHERE table_name = 't_users' AND column_name = 'username'`)
 }
 
 func (r *run) createWorkspace() string {
@@ -1130,6 +1145,56 @@ func (r *run) offline() {
 		map[string]any{"name": "other", "currency": "EUR", "initialBalanceAt": ago(1)}, 400, "VALIDATION_FAILED", "initialBalance")
 	refused("an id that is not a UUIDv7", path+"/accounts",
 		map[string]any{"id": uuid.NewString(), "name": "other", "currency": "EUR"}, 400, "VALIDATION_FAILED", "id")
+}
+
+// ratios books a month with income and one without, so a bucket answering the period's ratio instead of its own shows.
+func (r *run) ratios() {
+	r.Report.Section("17. Ratios: 100 earned and 25 spent in November, 10 spent in December")
+	r.code(r.call(http.MethodPost, "/workspaces", map[string]any{"workspaceName": "smoke-ratios", "defaultCurrency": "EUR"}),
+		201, "workspace created")
+	ws := decode[workspace](r).ID
+	r.track(ws)
+	r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/accounts", account("wallet", nil)), 201, "account created")
+	wallet := decode[entity](r).ID
+	book := func(month time.Month, kind string, amount float64) {
+		r.code(r.call(http.MethodPost, "/workspaces/"+ws+"/operations", map[string]any{
+			"amount": amount, "occurredAt": time.Date(2025, month, 10, 12, 0, 0, 0, r.Zone).Format(time.RFC3339),
+			"kind": kind, "accountId": wallet, "categoryId": nil, "comment": nil,
+		}), 201, fmt.Sprintf("%s of %.0f in %s", kind, amount, month))
+	}
+	book(time.November, "INCOME", 100)
+	book(time.November, "EXPENSE", 25)
+	book(time.December, "EXPENSE", 10)
+
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/cashflow?granularity=MONTH&from=2025-11-01&to=2025-12-31", nil),
+		200, "both months' cashflow read")
+	c := decode[cashflow](r)
+	r.check("the period spent 0.35 of its income", ratioFor(c.Totals.ExpenseRatio, "EUR"), 0.35)
+	r.check("  and kept 0.65", ratioFor(c.Totals.NetRatio, "EUR"), 0.65)
+	r.check("  the same converted: spent", orMissing(c.Totals.ConvertedExpenseRatio), 0.35)
+	r.check("  the same converted: kept", orMissing(c.Totals.ConvertedNetRatio), 0.65)
+	if r.Report.Equal("two buckets", len(c.Buckets), 2, r.last.Body) {
+		r.check("November kept 0.75 of its own income", ratioFor(c.Buckets[0].NetRatio, "EUR"), 0.75)
+		r.check("  the same converted", orMissing(c.Buckets[0].ConvertedNetRatio), 0.75)
+		r.check("December, without income, has no ratio", len(c.Buckets[1].NetRatio), 0)
+		r.check("  nor a converted one", orMissing(c.Buckets[1].ConvertedNetRatio), "missing")
+	}
+}
+
+func ratioFor(rs ratios, currency string) any {
+	for _, each := range rs {
+		if each.Currency == currency {
+			return each.Ratio
+		}
+	}
+	return "missing"
+}
+
+func orMissing(ratio *float64) any {
+	if ratio == nil {
+		return "missing"
+	}
+	return *ratio
 }
 
 // sameMoment compares the instant and the offset, however many decimals the seconds carry
