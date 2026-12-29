@@ -143,10 +143,36 @@ test('with a zero total the rows show no share', async ({ page, ledger }) => {
 })
 
 // The share is drawn as the row's bar; its figure is there for a screen reader, never shown
-test('each row announces its share of the converted total, a negative one signed', async ({
-  page,
-  ledger,
-}) => {
+test('each row announces its share of the converted total', async ({ page, ledger }) => {
+  await fixTotals(page, {
+    byCurrency: [
+      { currency: 'EUR', total: 100 },
+      { currency: 'USD', total: 25 },
+    ],
+    converted: {
+      currency: 'EUR',
+      total: 123.07,
+      coveredCurrencies: ['EUR', 'USD'],
+      ratesAsOf: '2026-12-01',
+      byCurrency: [
+        { currency: 'EUR', rate: 1, total: 100, share: 0.8125 },
+        { currency: 'USD', rate: 0.9228, total: 23.07, share: 0.1875 },
+      ],
+    },
+  })
+  await page.goto(`/w/${ledger.workspace.id}`)
+  const rows = page.getByRole('region', { name: 'Total balance' }).getByRole('button')
+
+  await expect(rows.nth(0)).toContainText('81% of the total')
+  await expect(rows.nth(1)).toContainText('19% of the total')
+  // The share is on every row in sight too, not only the bar's length, with nothing to hover
+  await expect(rows.nth(0).getByText('81%', { exact: true })).toBeVisible()
+  await expect(rows.nth(1).getByText('1 € = 1.08 · 19%', { exact: true })).toBeVisible()
+  await expect(rows.nth(1)).toContainText('≈ €23.07')
+})
+
+// Against a net total a share runs past 100% or turns negative, so the rows keep only the rate
+test('with a debt beside savings the rows show no share', async ({ page, ledger }) => {
   await fixTotals(page, {
     byCurrency: [
       { currency: 'EUR', total: 100 },
@@ -166,12 +192,10 @@ test('each row announces its share of the converted total, a negative one signed
   await page.goto(`/w/${ledger.workspace.id}`)
   const rows = page.getByRole('region', { name: 'Total balance' }).getByRole('button')
 
-  await expect(rows.nth(0)).toContainText('130% of the total')
-  await expect(rows.nth(1)).toContainText('−30% of the total')
-  // The share is on every row in sight too, not only the bar's length, with nothing to hover
-  await expect(rows.nth(0).getByText('130%', { exact: true })).toBeVisible()
-  await expect(rows.nth(1).getByText('1 € = 1.08 · −30%', { exact: true })).toBeVisible()
   await expect(rows.nth(1)).toContainText('≈ −€23.07')
+  await expect(rows.nth(1).getByText('1 € = 1.08', { exact: true }).first()).toBeVisible()
+  await expect(rows.nth(0)).not.toContainText('%')
+  await expect(rows.nth(1)).not.toContainText('%')
 })
 
 test('on a narrow phone a seven-digit amount keeps its width beside its code, and a sliver of a share reads <1%', async ({
