@@ -69,8 +69,9 @@ type anchor struct {
 }
 
 type balance struct {
-	AccountID string  `json:"accountId"`
-	Balance   float64 `json:"balance"`
+	AccountID string   `json:"accountId"`
+	Balance   float64  `json:"balance"`
+	Change    *float64 `json:"change"`
 }
 
 type accountBalances struct {
@@ -442,6 +443,15 @@ func (r *run) balances(ws, cash, card string) {
 	b := decode[accountBalances](r).Balances
 	r.check("cash = 100 - 12.50 - 30", balanceOf(b, cash), 57.5)
 	r.check("card = 30", balanceOf(b, card), 30.0)
+	r.check("no account's change without since", changeOf(b, cash), nil)
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/accounts?since=2000-01-01", nil), 200,
+		"balances read since a date")
+	b = decode[accountBalances](r).Balances
+	r.check("cash change = its balance, from zero", changeOf(b, cash), 57.5)
+	r.check("card change = its balance, from zero", changeOf(b, card), 30.0)
+	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/accounts?asOf=2000-01-01&since=2000-01-02", nil),
+		400, "since after asOf is refused for accounts")
+	r.problem("VALIDATION_FAILED")
 
 	r.Report.Note("totals per currency")
 	r.code(r.call(http.MethodGet, "/workspaces/"+ws+"/statistics/balances/currencies", nil), 200, "currency totals read")
@@ -1334,6 +1344,18 @@ func (r *run) pause() {
 
 func account(name string, initialBalance any) map[string]any {
 	return map[string]any{"name": name, "currency": "EUR", "icon": nil, "initialBalance": initialBalance}
+}
+
+func changeOf(bs []balance, account string) any {
+	for _, b := range bs {
+		if b.AccountID == account {
+			if b.Change == nil {
+				return nil
+			}
+			return *b.Change
+		}
+	}
+	return "missing"
 }
 
 func balanceOf(bs []balance, account string) any {
