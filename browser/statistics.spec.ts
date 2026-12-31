@@ -226,8 +226,9 @@ test('the habits tab draws a year per row for all time, and a month in its year'
   await expect(page.getByRole('grid', { name: `Daily activity in ${thisYear}` })).toBeVisible()
   await expect(page.getByRole('grid', { name: `Daily activity in ${lastYear}` })).toBeVisible()
 
-  // This month: one grid, the rest of the year drawn but left out
-  await page.goto(`${statisticsOf(ledger)}/habits`)
+  // A month of a year gone by, whose other days are left out: in January this year's are all still to come
+  const month = (await localDaysAgo(page, 400)).slice(0, 7)
+  await page.goto(`${statisticsOf(ledger)}/habits?period=${month}`)
   await expect(page.getByRole('grid')).toHaveCount(1)
   await expect(page.getByRole('gridcell', { name: /outside the period/ }).first()).toBeAttached()
 })

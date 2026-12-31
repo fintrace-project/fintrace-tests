@@ -75,11 +75,19 @@ test('the period switch sets the window and the granularity', async ({ page, cor
   )
   await expect(page).not.toHaveURL(/period=/)
 
-  const yearly = seriesRequest(page, (query) => query.get('from') === `${year}-01-01`)
   await periodKind(page).getByRole('button', { name: 'Year' }).click()
-  expect((await yearly).status()).toBe(200)
   await expect(page).toHaveURL(new RegExp(`period=${year}`))
   await expect(page.getByRole('button', { name: `${year}, pick another year` })).toBeVisible()
+
+  // The year before: in January this year's days so far are this month's, already answered and not asked for again
+  const before = Number(year) - 1
+  const yearly = seriesRequest(
+    page,
+    (query) => query.get('granularity') === 'WEEK' && query.get('from') === `${before}-01-01`,
+  )
+  await page.getByRole('button', { name: 'Previous year' }).click()
+  expect((await yearly).status()).toBe(200)
+  await expect(page).toHaveURL(new RegExp(`period=${before}`))
 
   await periodKind(page).getByRole('button', { name: 'All time' }).click()
   await expect(periodKind(page).getByRole('button', { name: 'All time' })).toHaveAttribute(
