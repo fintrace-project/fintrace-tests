@@ -285,6 +285,9 @@ func (r *run) authentication() {
 	r.dbCheck("a username holds Keycloak's 255 characters", true,
 		`SELECT character_maximum_length = 255 FROM information_schema.columns
 		 WHERE table_name = 't_users' AND column_name = 'username'`)
+
+	r.code(r.call(http.MethodGet, "/unknown", nil), 404, "an unknown route is told from a missing record")
+	r.problem("ROUTE_NOT_FOUND")
 }
 
 func (r *run) createWorkspace() string {

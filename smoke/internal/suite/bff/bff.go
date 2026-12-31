@@ -134,18 +134,18 @@ func (r *run) authentication() {
 	r.problem(r.Client.Do(r.ctx, http.MethodGet, "/auth/session", nil), 401, "NO_SESSION",
 		"/auth/session with fintrace-test's token: a token is not a session")
 	r.problem(r.Client.Anonymous().WithHeader("Origin", r.Client.Base()).
-		Do(r.ctx, http.MethodPost, "/auth/session", nil), 404, "NOT_FOUND",
+		Do(r.ctx, http.MethodPost, "/auth/session", nil), 404, "ROUTE_NOT_FOUND",
 		"POST /auth/session: GET only, the rest falls to the /auth/ fallback")
 }
 
 func (r *run) routing() {
 	r.Report.Section("2. Routing")
-	r.problem(r.call(http.MethodGet, "/unknown", nil), 404, "NOT_FOUND", "an unlisted API route is the BFF's 404")
+	r.problem(r.call(http.MethodGet, "/unknown", nil), 404, "ROUTE_NOT_FOUND", "an unlisted API route is the BFF's 404")
 	// Same-origin, or the CSRF check — which exempts a token only under /api/ — refuses it first.
 	r.code(r.Client.WithHeader("Origin", r.Client.Base()).
 		Do(r.ctx, http.MethodPost, "/admin"+api+"/workspaces/"+randomID()+"/replay", nil), 405,
 		"Core's admin replay is not reachable: it falls to the web UI, GET only")
-	r.problem(r.Client.Anonymous().Do(r.ctx, http.MethodGet, "/auth/logout", nil), 404, "NOT_FOUND",
+	r.problem(r.Client.Anonymous().Do(r.ctx, http.MethodGet, "/auth/logout", nil), 404, "ROUTE_NOT_FOUND",
 		"GET /auth/logout: a link logs no one out")
 
 	login := r.Client.Anonymous().NoRedirects().Do(r.ctx, http.MethodGet, "/auth/login", nil)
@@ -178,7 +178,7 @@ func (r *run) coreThroughTheEdge() {
 
 	r.code(r.call(http.MethodGet, "/users/current", nil), 200, "the caller's profile, through the edge")
 	r.check("names the token's user", decode[profile](r).Username, r.Token.PreferredUsername)
-	r.problem(r.call(http.MethodGet, "/users/current/id", nil), 404, "NOT_FOUND",
+	r.problem(r.call(http.MethodGet, "/users/current/id", nil), 404, "ROUTE_NOT_FOUND",
 		"the caller's id is not listed: only the BFF asks Core for it")
 }
 
