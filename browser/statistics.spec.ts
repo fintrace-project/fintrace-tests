@@ -139,7 +139,9 @@ test("the cash flow tab shows a month's net, income and expenses", async ({ page
 
   // The year's totals stand beside its heading, but not over a single month
   const section = page.getByRole('region', { name: year })
-  const totals = new RegExp(`^\\s*${year}\\s*Net\\s*€70\\.00\\s*Income\\s*\\+€100\\.00\\s*Expenses?\\s*−€30\\.00`)
+  const totals = new RegExp(
+    `^\\s*${year}\\s*Net\\s*€70\\.00\\s*Income\\s*\\+€100\\.00\\s*Expenses?\\s*−€30\\.00`,
+  )
   await expect(section).not.toHaveText(totals)
   await page.goto(`${statisticsOf(ledger)}/cash-flow?period=year`)
   await expect(section).toHaveText(totals)
