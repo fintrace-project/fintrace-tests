@@ -249,6 +249,7 @@ func Run(ctx context.Context, t suite.Target) {
 	r.transfer(ws, cash, card, food)
 	r.anchor(ws, card)
 	r.balances(ws, cash, card)
+	r.categoryCashflow(ws, cash, food)
 	r.categoryTotals(ws, food)
 	r.topCategories(ws, food)
 	r.weekdays(ws)
@@ -554,6 +555,21 @@ func (r *run) balances(ws, cash, card string) {
 	r.problem("VALIDATION_FAILED")
 	r.code(r.call(http.MethodGet, flow+"&accountIds="+cash+"&accountIds="+card, nil), 400,
 		"transfers across two accounts are refused")
+	r.problem("VALIDATION_FAILED")
+}
+
+// By category, as a filtered feed's day headers ask (§10.5): food has the lunch alone, and a category leaves the
+// transfer out even where cash's transfers are asked for
+func (r *run) categoryCashflow(ws, cash, food string) {
+	r.Report.Note("cashflow by category")
+	flow := "/workspaces/" + ws + "/statistics/cashflow?granularity=MONTH"
+	r.code(r.call(http.MethodGet, flow+"&includeTransfers=true&accountIds="+cash+"&categoryIds="+food, nil), 200,
+		"food's cashflow read")
+	c := decode[cashflow](r)
+	r.check("food's EUR expense = the lunch alone", figure(c.Totals.Expense, "EUR"), 12.5)
+	r.check("one operation counted, the transfer's leg not", countOf(c.Totals.Count, "EUR"), int64(1))
+	r.code(r.call(http.MethodGet, flow+"&categoryIds=00000000-0000-0000-0000-000000000000", nil), 400,
+		"a category not in this workspace is refused")
 	r.problem("VALIDATION_FAILED")
 }
 
