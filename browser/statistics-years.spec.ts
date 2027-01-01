@@ -45,6 +45,7 @@ test('a bar per year with its change and end, a year picked fills the card', asy
 
   // The filter's year: this month's by default
   await expect(page.getByRole('region', { name: `${current} · so far` })).toBeVisible()
+  await expect(page.getByText(new RegExp(` today · .+ in ${current}$`))).toBeVisible()
 
   // A screen reader's press: the buttons are visually hidden, a 1 px box a pointer cannot aim at
   await yearButtons(page).first().focus()
@@ -58,6 +59,8 @@ test('a bar per year with its change and end, a year picked fills the card', asy
   await expect(card.getByText('Start', { exact: true })).toBeVisible()
   // Exact: "Saved of income" holds the word too
   await expect(card.getByText('Income', { exact: true })).toBeVisible()
+  // The line above the bars follows the year, its balance still today's
+  await expect(page.getByText(new RegExp(`^€70 today · .+ in ${first}$`))).toBeVisible()
 })
 
 test('all time picks no bar, and the card covers the whole history', async ({ page, core, ledger }) => {
@@ -71,6 +74,7 @@ test('all time picks no bar, and the card covers the whole history', async ({ pa
   }
   const card = page.getByRole('region', { name: `All time · since ${first}` })
   await expect(card).toBeVisible()
+  await expect(page.getByText(`€70 today · −€30 since ${first}`, { exact: true })).toBeVisible()
   await expect(card.getByText('Start', { exact: true })).toBeVisible()
   await expect(card.getByText('End', { exact: true })).toBeVisible()
   await expect(card.getByText('Income', { exact: true })).toBeVisible()
